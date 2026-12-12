@@ -1,0 +1,20 @@
+# environments and builds
+.venv/
+__pycache__/
+*.pyc
+*.so
+native/*/target/
+.pytest_cache/
+.ruff_cache/
+
+# weights (registered in the params/models.json manifests; stored under models/)
+models/
+
+# local work
+work/
+tmp_scripts/
+_trash/
+.DS_Store
+
+# local environment settings
+.env

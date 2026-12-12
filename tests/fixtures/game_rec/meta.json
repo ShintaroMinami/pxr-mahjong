@@ -1,0 +1,79 @@
+{
+ "format": "yamawake-records",
+ "version": 1,
+ "games": 1,
+ "kyokus": 11,
+ "events": 999,
+ "created": "2026-12-10T06:45:46Z",
+ "source": {
+  "run_match": {
+   "walls": 1,
+   "rotations": 1,
+   "slot_agent": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "wall_base": 17325660077041,
+   "split_wall": false,
+   "game_mode": 2,
+   "rule": "RewardRule",
+   "driver": "stream",
+   "flight": 1,
+   "group": 1,
+   "rotate": false,
+   "seat_cycle": 4
+  },
+  "agents": [
+   {
+    "kind": "pxr",
+    "name": "pxr",
+    "spec": "pxr:policy",
+    "player": {
+     "kind": "pxr",
+     "ckpt": "policy",
+     "device": "cpu",
+     "amp": "fp32",
+     "sample": false
+    }
+   },
+   {
+    "kind": "pxr",
+    "name": "pxr",
+    "spec": "pxr:policy",
+    "player": {
+     "kind": "pxr",
+     "ckpt": "policy",
+     "device": "cpu",
+     "amp": "fp32",
+     "sample": false
+    }
+   },
+   {
+    "kind": "pxr",
+    "name": "pxr",
+    "spec": "pxr:policy",
+    "player": {
+     "kind": "pxr",
+     "ckpt": "policy",
+     "device": "cpu",
+     "amp": "fp32",
+     "sample": false
+    }
+   },
+   {
+    "kind": "pxr",
+    "name": "pxr",
+    "spec": "pxr:policy",
+    "player": {
+     "kind": "pxr",
+     "ckpt": "policy",
+     "device": "cpu",
+     "amp": "fp32",
+     "sample": false
+    }
+   }
+  ]
+ }
+}
