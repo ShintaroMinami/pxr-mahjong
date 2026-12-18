@@ -1,4 +1,4 @@
-"""Hand-value summary (6 numbers: dora, yakuhai pairs and triplets, tanyao, terminals and honours, largest suit share)
+"""Hand-value summary (6 numbers: dora, yakuhai pairs and triplets, tanyao, terminals and honors, largest suit share)
 after each discard slot and candidate, from pxr_rs."""
 from __future__ import annotations
 

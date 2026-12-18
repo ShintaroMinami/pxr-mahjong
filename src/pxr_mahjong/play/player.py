@@ -1,5 +1,6 @@
 """The policy as an observation-lane arena player (greedy, or sampled with PXR_SAMPLE=1), configured by PXR_CKPT,
-PXR_DEVICE, PXR_AMP, PXR_THREADS and PXR_SEED; the reader's event loop is carried over between decisions.
+PXR_DEVICE, PXR_AMP, PXR_THREADS and PXR_SEED; the reader's event loop is carried over between decisions.  PXR_FAST=1:
+the policy through model.fast (fp16 on a GPU, float32 on the CPU; the same policy up to rounding).
 """
 from __future__ import annotations
 
@@ -126,6 +127,10 @@ class PxrPlayer:
         self.sample = os.environ.get("PXR_SAMPLE", "0") == "1"
         self.gen = torch.Generator().manual_seed(int(os.environ.get("PXR_SEED", "0")))
         self.amp = os.environ.get("PXR_AMP", "fp32" if self.device == "cpu" else "bf16")
+        # run: model.runner's Runner, made with the first slots
+        self.fast, self.run = os.environ.get("PXR_FAST", "0") == "1", None
+        if self.fast:
+            self.amp = "fp32" if self.device == "cpu" else "fp16"
         threads = int(os.environ.get("PXR_THREADS", "0"))
         if threads:
             torch.set_num_threads(threads)
@@ -135,11 +140,12 @@ class PxrPlayer:
         self.npool: dict = {}                # carried bookkeeping by slot (numpy)
         self.free: list = []
         self.tick = 0
+        self.trackers: dict = {}             # seat -> yamawake SeatTracker (act's own event history)
 
     def describe(self) -> dict:
         """The player's settings for the logs."""
         return {"kind": "pxr", "name": self.name, "ckpt": self.ckpt, "path": str(self.path), "step": self.step,
-                "device": self.device, "amp": self.amp, "sample": self.sample}
+                "device": self.device, "amp": self.amp, "fast": self.fast, "sample": self.sample}
 
     def stats(self) -> dict:
         """The player's counters."""
@@ -205,6 +211,14 @@ class PxrPlayer:
             cell = torch.bfloat16 if self.amp == "bf16" else torch.float32      # as the loop's cache under autocast
             shapes = {"P": ((4, rd.dp), torch.float32), "K": ((schedule.NMAX, 4, rd.H, rd.dh), cell),
                       "V": ((schedule.NMAX, 4, rd.H, rd.dh), cell), "news": ((NEWS, 4, rd.dl), cell)}
+            if self.fast:
+                from pxr_mahjong.model.fast import FastPolicy
+                from pxr_mahjong.model.runner import Runner
+                shapes = {}
+                f = FastPolicy(self.m, torch.float32 if self.amp == "fp32" else torch.float16, slots=S2)
+                if S:
+                    f.take_slots(self.run.f)
+                self.run = Runner(f, rows=256, events=1024, trans=1024, mb=16, emb=32, compiled=False)
             for k, (sh, dt) in shapes.items():
                 new = torch.zeros((S2, *sh), device=self.device, dtype=dt)
                 if S:
@@ -289,6 +303,13 @@ class PxrPlayer:
             pool["P"][idx], pool["K"][idx], pool["V"][idx], pool["news"][idx] = P.float(), K, V, news
         return now, P, rd.cells(now, news.transpose(0, 1))
 
+    def act(self, obs):
+        """One action for a riichienv Observation, as in RiichiEnv's step loop."""
+        from yamawake.context import SeatTracker, decision_of
+        tr = self.trackers.setdefault(obs.player_id, SeatTracker())
+        tr.feed(obs.new_events())
+        return self.act_batch([decision_of(0, obs.player_id, obs, tr)])[0]
+
     def act_batch(self, decisions: list) -> list:
         """One action per decision (yamawake's Decision: game, seat, obs, kyoku_events)."""
         out: list = [None] * len(decisions)
@@ -352,6 +373,19 @@ class PxrPlayer:
         xd["_L"] = x["_L"]
         sync()
         t3 = time.perf_counter()
+        if self.fast:
+            from pxr_mahjong.model.fast import flat_events
+            with torch.no_grad():
+                logits = self.run(flat_events(xd) if x["_L"] else xd).cpu()
+            for name, dt in (
+                ("ms_features", t1 - t0),
+                ("ms_carry_cpu", t2 - t1),
+                ("ms_transfer", t3 - t2),
+                ("ms_policy", time.perf_counter() - t3),
+            ):
+                self.counters[name] += round(1e3 * dt)
+            self.counters["calls"] += 1
+            return logits, x["_order"]
         amp = torch.autocast(dev.type, dtype=torch.bfloat16, enabled=self.amp == "bf16")
         with torch.no_grad(), amp:
             rd = self.m.read_part(xd, pre=self._carry(xd))

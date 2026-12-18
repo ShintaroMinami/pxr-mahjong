@@ -306,6 +306,7 @@ version = "0.1.0"
 dependencies = [
  "pyo3",
  "rayon",
+ "serde_json",
  "yamawake",
 ]
 
@@ -427,7 +428,7 @@ dependencies = [
 [[package]]
 name = "riichienv-core"
 version = "0.4.8"
-source = "git+https://github.com/ShintaroMinami/yamawake-mahjong-arena?tag=v0.19.6#78e8e7d3c074ae894b783e9de44106cadcbb64d1"
+source = "git+https://github.com/ShintaroMinami/yamawake-mahjong-arena?tag=v0.21.0#80b4c1bc693610206dfae571002adca1f557e46b"
 dependencies = [
  "base64",
  "derive_more",
@@ -584,8 +585,8 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "yamawake"
-version = "0.19.6"
-source = "git+https://github.com/ShintaroMinami/yamawake-mahjong-arena?tag=v0.19.6#78e8e7d3c074ae894b783e9de44106cadcbb64d1"
+version = "0.21.0"
+source = "git+https://github.com/ShintaroMinami/yamawake-mahjong-arena?tag=v0.21.0#80b4c1bc693610206dfae571002adca1f557e46b"
 dependencies = [
  "rayon",
  "riichienv-core",

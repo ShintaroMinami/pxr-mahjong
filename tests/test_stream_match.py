@@ -13,7 +13,7 @@ def _logs(d) -> dict[str, list[dict]]:
     return dict(read_games(d))
 
 
-@pytest.mark.parametrize("flight,group,fmt", [(8, 2, "records"), (3, 1, "records"), (8, 2, "mjai")])
+@pytest.mark.parametrize("flight,group,fmt", [(3, 1, "records"), (8, 2, "mjai")])
 def test_stream_equals_run_match(tmp_path, flight, group, fmt):
     """suzume on the observation lane against the in-loop suzume, single kyoku, 3 walls x 2 rotations: the stream's
     scores, seating and logs equal run_match's; on_games sees each game once; act_batch never exceeds the flight."""

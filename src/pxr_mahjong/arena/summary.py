@@ -1,13 +1,18 @@
 """Match statistics: per side (A and B by slot; logged names start "A:" / "B:") mean rank, score, pt and rates, the
-per-wall paired differences A - B with SE, running results and the combination of chunks."""
+per-wall paired differences A - B with SE, running results and the combination of chunks.  Points tables (`Points`:
+TENHOU, RIICHILAB) and the per-wall values of a match plan's final scores (`per_wall`)."""
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
 from yamawake.records import read_games
+
+from pxr_mahjong.game.actions import DAIMINKAN_I, KAN0, N_ACTIONS, RIICHI0
+from pxr_mahjong.game.replay import kyoku_decisions
 
 if TYPE_CHECKING:
     from yamawake.rules import UmaRule
@@ -16,7 +21,26 @@ LINEUP_SLOTS = {"2v2": ((0, 2), (1, 3)), "1v3": ((0,), (1, 2, 3))}
 PAIRED_KEYS = ("rank", "score", "pt", "top", "last")
 BY_SIDE_KEYS = ("mean_rank", "mean_score", "mean_pt", "top_rate", "last_rate")
 LOG_KEYS = ("kyoku", "win", "tsumo", "ron", "dama_win", "win_pts", "riichi", "deal_in", "calls", "chi_pon",
-            "open_kyoku")
+            "open_kyoku", "riichi_chance", "call_chance")
+
+
+@dataclass(frozen=True)
+class Points:
+    """Points a seat earns for one hanchan: place[rank - 1], plus (final score - table mean) / unit when unit is set
+    (TENHOU: 1 point per 1,000)."""
+    place: tuple[float, float, float, float]
+    unit: float | None = None
+
+    def of(self, rank: np.ndarray, scores: np.ndarray, table: np.ndarray) -> np.ndarray:
+        """The points of seats of rank 1..4 with these final scores at tables of this mean score (broadcast)."""
+        v = np.array(self.place)[rank - 1]
+        return v + (scores - table) / self.unit if self.unit else v
+
+
+TENHOU = Points((90.0, 45.0, 0.0, -135.0), 1000)        # Tenhou's ranking points (houou room, 7 dan) and the score
+RIICHILAB = Points((100.0, 55.0, -10.0, -145.0))        # RiichiLab's (riichi.dev) placement points
+PLACE_PT = TENHOU.place
+CHANCES = {"riichi": slice(RIICHI0, KAN0), "call": slice(DAIMINKAN_I, N_ACTIONS)}    # call: daiminkan, chi, pon
 
 
 def mean_se(v: np.ndarray) -> tuple[float, float]:
@@ -75,15 +99,34 @@ def paired(per_wall: dict, sides: list[str]) -> dict:
     return out
 
 
+def _add_chances(out: dict, kyos: list[tuple[list, list]]) -> None:
+    """Per side the seats' kyokus (events, each seat's side) in which a riichi / a call was possible at least once."""
+    for (_, side), ds in zip(kyos, kyoku_decisions([k for k, _ in kyos], threads=None)):
+        if isinstance(ds, str):
+            out["table"]["unreplayed"] += 1
+            continue
+        for k, s in CHANCES.items():
+            for seat in {d.seat for d in ds if d.legal[s].any()}:
+                out[side[seat]][f"{k}_chance"] += 1
+
+
 def log_stats(log_dir: Path, sides: list[str]) -> dict:
     """Per side the LOG_KEYS counts from the game logs, and the table's kyoku, sanchaho and double rons."""
+    kyos: list[tuple[list, list]] = []
     out = {side: dict.fromkeys(LOG_KEYS, 0) for side in sides}
-    out["table"] = {"sanchaho": 0, "double_ron": 0, "kyoku": 0}
+    out["table"] = {"sanchaho": 0, "double_ron": 0, "kyoku": 0, "unreplayed": 0}
     for _, evs in read_games(log_dir):
         side, prev = None, None
         reach, paid, dealt, opened = set(), set(), set(), set()
+        if len(kyos) >= 200:                        # in batches: a replayed kyoku holds its observations
+            _add_chances(out, kyos)
+            kyos.clear()
         for e in evs:
             t = e["type"]
+            if t == "start_kyoku":
+                kyos.append(([], side))
+            if side is not None and t not in ("start_game", "end_game"):
+                kyos[-1][0].append(e)
             if t == "start_game":
                 side = [sides[0] if n.startswith("A:") else sides[1] for n in e["names"]]
             elif t == "start_kyoku":
@@ -119,17 +162,21 @@ def log_stats(log_dir: Path, sides: list[str]) -> dict:
                 if prev == "hora":
                     out["table"]["double_ron"] += 1
             prev = t
+    _add_chances(out, kyos)
     return out
 
 
 def rates(logs: dict, sides: list[str]) -> dict:
-    """Per side the rates of the log counts per kyoku and per win."""
+    """Per side the rates of the log counts per kyoku and per win; riichi_rate and call_rate: the kyokus with a riichi /
+    an open hand per kyoku in which the seat could have declared / called at least once (nan without one)."""
     out = {}
     for side in sides:
         c = logs[side]
         k, w = max(c["kyoku"], 1), max(c["win"], 1)
-        out[side] = {"win_rate": c["win"] / k, "deal_in_rate": c["deal_in"] / k, "riichi_rate": c["riichi"] / k,
-                     "call_rate": c["open_kyoku"] / k, "dama_win_share": c["dama_win"] / w,
+        ch = {x: c[n] / c[f"{x}_chance"] if c[f"{x}_chance"] else math.nan
+              for x, n in (("riichi", "riichi"), ("call", "open_kyoku"))}
+        out[side] = {"win_rate": c["win"] / k, "deal_in_rate": c["deal_in"] / k, "riichi_rate": ch["riichi"],
+                     "call_rate": ch["call"], "dama_win_share": c["dama_win"] / w,
                      "tsumo_share": c["tsumo"] / w, "ron_share": c["ron"] / w, "avg_win_pts": c["win_pts"] / w}
     return out
 
@@ -202,7 +249,7 @@ def combine(summaries: list[dict]) -> dict:
     g = np.array([s["games"] for s in S], float)
     out = {"sides": sides, "lineup": S[0]["lineup"], "walls": len(ids), "games": int(g.sum()),
            "wall_ids": sorted(ids), "names": S[0]["names"], "settings": S[0]["settings"],
-           "dataset": S[0]["dataset"], "protocol": {k: v for k, v in S[0]["protocol"].items() if k != "wall_base"},
+           "note": S[0]["note"], "protocol": {k: v for k, v in S[0]["protocol"].items() if k != "wall_base"},
            "chunk_seconds": [s["seconds"] for s in S], "per_wall": {}, "by_side": {}}
     for side in sides:
         out["per_wall"][side] = {k: np.concatenate([s["per_wall"][side][k] for s in S])[order].tolist()
@@ -211,9 +258,9 @@ def combine(summaries: list[dict]) -> dict:
         b["rank_share"] = np.average([s["by_side"][side]["rank_share"] for s in S], axis=0, weights=g).tolist()
         out["by_side"][side] = b
     out.update(paired(out["per_wall"], sides))
-    logs = {side: {k: sum(s["logs"][side][k] for s in S) for k in LOG_KEYS} for side in sides}
+    logs = {side: {k: sum(s["logs"][side].get(k, 0) for s in S) for k in LOG_KEYS} for side in sides}
     out["logs"], out["rates"] = logs, rates(logs, sides)
-    out["table"] = {k: sum(s["table"][k] for s in S) for k in S[0]["table"]}
+    out["table"] = {k: sum(s["table"].get(k, 0) for s in S) for k in S[0]["table"]}
     return out
 
 
@@ -233,3 +280,27 @@ def report_lines(s: dict) -> list[str]:
                  f"{s['paired_rank_se']:.4f}, score {s['paired_score']:+.0f} ± {s['paired_score_se']:.0f}, pt "
                  f"{s['paired_pt']:+.3f} ± {s['paired_pt_se']:.3f}")
     return lines
+
+
+# -- a match plan's final scores -------------------------------------------------------------------------------------
+def wall_mean(wall: np.ndarray, v: np.ndarray) -> np.ndarray:
+    """The mean of per-game values v (G,) over each wall's games; wall (G,): the games' walls as 0..W-1."""
+    return np.bincount(wall, v) / np.bincount(wall)
+
+
+def per_wall(games: list, scores: np.ndarray, points: dict[str, Points] | None = None) -> dict[str, np.ndarray]:
+    """A's mean less B's per wall (agent 0 is A) of rank, each table's points (by default "pt": TENHOU) and score
+    (thousands).  The four seats' ranks sum to 10 and their points to 0 (RIICHILAB: to 0 too), so a side's mean is the
+    even one plus half of this."""
+    is_a = np.array([g.seat_agent for g in games]) == 0
+    rank = final_ranks(scores)
+    table = scores.mean(1, keepdims=True)
+    won = (scores - table) / 1000
+    wall = np.unique([g.wall for g in games], return_inverse=True)[1]
+    values = [("rank", rank.astype(float))]
+    values += [(k, p.of(rank, scores, table)) for k, p in (points or {"pt": TENHOU}).items()]
+    out = {}
+    for k, v in (*values, ("score", won)):
+        out[k] = wall_mean(wall, np.where(is_a, v, -v).sum(1) / 2)
+    return out
+

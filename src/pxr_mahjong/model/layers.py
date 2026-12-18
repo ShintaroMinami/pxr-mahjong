@@ -18,7 +18,7 @@ def _tile_table() -> Tensor:
     def kind(t: int) -> tuple[int, int | None, int]:
         return (0, t // 9, t % 9) if t < 27 else (1, None, t - 27) if t < 31 else (2, None, t - 31)
 
-    honour, index = {1: "wind", 2: "dragon"}, {}
+    honor, index = {1: "wind", 2: "dragon"}, {}
     table = torch.zeros(TILES, TILES, dtype=torch.long)
     for i, j in itertools.product(range(TILES), range(TILES)):
         (ki, si, ni), (kj, sj, nj) = kind(i), kind(j)
@@ -27,11 +27,11 @@ def _tile_table() -> Tensor:
         elif ki == 0 and kj == 0:
             key = f"{'same' if si == sj else 'diff'} {ni - nj:+d}"
         elif ki == 0:
-            key = f"number->{honour[kj]}"
+            key = f"number->{honor[kj]}"
         elif kj == 0:
-            key = f"{honour[ki]}->number"
+            key = f"{honor[ki]}->number"
         else:
-            key = f"{honour[ki]}->{honour[kj]}"
+            key = f"{honor[ki]}->{honor[kj]}"
         table[i, j] = index.setdefault(key, len(index))
     return table
 
@@ -114,7 +114,7 @@ class Block(nn.Module):
     def __init__(self, d: int, heads: int, cross: bool = False, ffn_h: int | None = None) -> None:
         super().__init__()
         self.norm_q, self.norm_kv = RMSNorm(d), RMSNorm(d) if cross else None
-        # the default FFN is built first in any case, so seeded initialisation does not depend on ffn_h
+        # the default FFN is built first in any case, so seeded initialization does not depend on ffn_h
         self.attn, self.norm_ffn, self.ffn = Attention(d, heads), RMSNorm(d), SwiGLU(d)
         if ffn_h is not None:
             self.ffn = SwiGLU(d, ffn_h)

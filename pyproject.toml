@@ -1,7 +1,7 @@
 [project]
 name = "pxr-mahjong"
 version = "0.1.0"
-description = "A riichi mahjong agent with PxR attention (players x river)"
+description = "A riichi mahjong agent with PxR (player × river) attention"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE", "LICENSE-WEIGHTS"]
@@ -10,7 +10,7 @@ requires-python = ">=3.12"
 dependencies = [
     "pxr-rs",                    # the Rust extension (native/pxr_rs)
     "riichienv==0.4.8",          # the Observation / Action types and the hand evaluator (yamawake's pin)
-    "torch>=2.15.0",
+    "torch>=2.15.0,<2.16",       # torch.compile and CUDA-graph settings (recompile_limit) are tested on 2.15
     "yamawake",                  # the game: replays, matches, rules
 ]
 
@@ -29,7 +29,7 @@ default-groups = ["dev"]
 
 [tool.uv.sources]
 pxr-rs = { workspace = true }
-yamawake = { git = "https://github.com/ShintaroMinami/yamawake-mahjong-arena.git", tag = "v0.19.6" }
+yamawake = { git = "https://github.com/ShintaroMinami/yamawake-mahjong-arena.git", tag = "v0.21.0" }
 
 [tool.uv.workspace]
 members = ["native/pxr_rs"]

@@ -1,3 +1,12 @@
 {
- "models": []
+ "models": [
+  {
+   "name": "pxr_7M_rl_v0",
+   "path": "pxr_7M_rl_v0.pt",
+   "md5": "08ac5cadb33e7e7f482fe47299a1bd06",
+   "size": 29274045,
+   "parameters": 7296436,
+   "model": "PxR policy, 7.30M parameters; inputs include wait points and a hand-value DP over the unseen tiles"
+  }
+ ]
 }

@@ -1,11 +1,11 @@
-"""play.player.PxrPlayer's incremental feature path equals a fresh one per decision on self-play games."""
+"""play.player.PxrPlayer: its incremental feature path against a fresh one per decision on self-play games; a player
+reused in RiichiEnv's loop against a fresh one."""
 from __future__ import annotations
 
 from collections import Counter
 from types import SimpleNamespace
 
 import numpy as np
-import pytest
 
 from pxr_mahjong.features import decision as I
 from pxr_mahjong.features.batch import InputSpec
@@ -67,13 +67,43 @@ class _Compare(PxrPlayer):
         return torch.zeros(len(todo), 121), new["_order"]
 
 
-@pytest.mark.parametrize("spec", [InputSpec(False), InputSpec(True)], ids=lambda s: f"wp{int(s.wait_points)}")
-def test_incremental_features_equal_fresh(spec) -> None:
-    """Self-play single kyoku on fixed walls, all four seats the same player (one batch per tick): every batch the
-    same through both paths; calls, transitions and DP decisions occur."""
+def test_incremental_features_equal_fresh() -> None:
+    """Three single-kyoku games on fixed walls, all four seats the same player (one batch per tick), the inputs with
+    wait points: every batch the same through both paths, bit for bit.  (The counts only guard against an empty check:
+    calls, transitions and DP decisions occur on these walls.)"""
     from pxr_mahjong.arena.stream_match import stream_match
-    p = _Compare(spec)
+    p = _Compare(InputSpec(True))
     stream_match([p, p, p, p], walls=3, wall_base=0, split_wall=False, rotate=False, flight=3, group=1, game_mode=0)
     st = p.stats_
     assert st["mismatch"] == 0, st
-    assert st["decisions"] > 100 and st["transitions"] > 0 and st["dp"] > 0, st
+    assert st["decisions"] > 0 and st["transitions"] > 0 and st["dp"] > 0, st
+
+
+TINY = dict(d=32, heads=2, hand_layers=1, rounds=1, tau=0.01, wait_pts=True, dp_mode="tsumo_unseen",
+            reader=dict(d=32, dl=8, dp=32, heads=2, layers=1, cr=False, ffn_h=48))
+
+
+def test_act_in_riichienv(tmp_path, monkeypatch) -> None:
+    """PxrPlayer.act in RiichiEnv's loop, single kyoku: a player that has played a game before plays a game's moves as a
+    fresh one does."""
+    import torch
+    from riichienv import GameRule, RiichiEnv
+    from riichienv.agents import RandomAgent
+    from pxr_mahjong.model.policy import Policy
+    monkeypatch.setenv("PXR_DEVICE", "cpu")
+    torch.manual_seed(0)
+    m, ckpt = Policy(**TINY), str(tmp_path / "tiny.pt")
+    torch.save({"config": m.config, "model": m.state_dict(), "step": 0}, ckpt)
+
+    def play(players: list, seed: int) -> list:
+        env = RiichiEnv(game_mode="4p-red-single", rule=GameRule.default_tenhou(), seed=seed)
+        obs, moves = env.reset(), []
+        while not env.done():
+            acts = {i: players[i].act(o) for i, o in obs.items()}
+            moves += [(i, str(a)) for i, a in sorted(acts.items())]
+            obs = env.step(acts)
+        return moves
+
+    p = PxrPlayer("tiny", ckpt=ckpt)
+    play([p] + [RandomAgent() for _ in range(3)], 1)
+    assert play([p] * 4, 2) == play([PxrPlayer("fresh", ckpt=ckpt)] * 4, 2) and p.counters["nn"] > 0

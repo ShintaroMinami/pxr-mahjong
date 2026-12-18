@@ -1,4 +1,4 @@
-"""The reader: PxR (player x river) attention over a kyoku's public events.  Per-seat GRU states read an append-only
+"""The reader: PxR (player × river) attention over a kyoku's public events.  Per-seat GRU states read an append-only
 river of discard cells event by event; at a decision a read-out gives the observer's kind and seat tokens.
 """
 from __future__ import annotations
@@ -89,7 +89,7 @@ class Reader(nn.Module):
                  oracle: bool = False) -> None:
         """oracle: an optional full-information read-out (every seat's hand and the copies nobody sees)."""
         super().__init__()
-        # the construction order fixes the seeded initialisation
+        # the construction order fixes the seeded initialization
         if not isinstance(ffn_h, int):
             raise TypeError(f"ffn_h must be an int (the SwiGLU's hidden width), not {ffn_h!r}")
         self.d, self.dl, self.dp, self.H, self.dh = d, dl, dp, heads, d // heads
@@ -195,7 +195,8 @@ class Reader(nn.Module):
         seats = torch.arange(SEATS, device=dev)
         wind = (seats[None] - ctx[:, 4:5]) % 4
         sc = ctx[:, 5:9].float() / 10000.0
-        rel_sc = torch.stack([sc.roll(-j, 1) - sc[:, j:j + 1] * torch.tensor([0, 1, 1, 1.], device=dev)
+        # nothing from the host: that would wait for the GPU
+        rel_sc = torch.stack([sc.roll(-j, 1) - sc[:, j:j + 1] * seats.clamp(max=1).float()
                               for j in range(4)], 1)
         p = (self.c_wind(wind) + self.c_round(_round_class(ctx))[:, None]
              + self.c_honba(ctx[:, 2].clamp(0, 7))[:, None] + self.c_kyotaku(ctx[:, 3].clamp(0, 5))[:, None]

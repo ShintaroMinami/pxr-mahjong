@@ -1,335 +1,406 @@
-//! The improving kinds of a discard root's bases and the fast facts of a hand, on a per-root memo of suit codes.
+//! The bases of a discard root (the 14 tiles less one): their shanten, effective kinds and improving kinds.
 //! Improving kind t of a base H (shanten S, unseen ukeire u0): held < 4 times and not effective, with some held
-//! d != t keeping H + t - d at S with unseen ukeire above u0 (one copy of t taken out).
+//! c != t keeping H + t - c at S with unseen ukeire above u0 (one copy of t taken out).
+//!
+//! With Z = H - c, the effective kinds of Z + t are the x with Z + t + x one shanten lower.  For t and x in two suits
+//! they are read off the suits' distance vectors: one more tile lowers a lane of its suit by 0 or 1, so t and x lower
+//! Z to a total d together, and neither alone, iff some pair of lanes adds up to d + 2 and both lower theirs.
 
-use crate::common::FastMap;
+use super::facts::{Forms, below4, plane_sum, planes};
+use super::simd::{Shifts, V, V16, W16, budget_rev, corr16, finish_rev, reversed};
+use super::suits::{Suit, suit};
 use crate::rules::shanten::{P5, code, group};
 use crate::rules::tiles::{Counts, bits};
 
-use super::facts::{Forms, below4, plane_sum, planes};
-use super::simd::{NO_KIND, V, V16, budget_rev, corr16, finish_rev, reversed, suit_v16};
+/// The kinds of one suit.
+const SUIT: u64 = 0x1FF;
+/// The two other suits of a pair of suits.
+const OTHERS: [[[usize; 2]; 4]; 4] = [
+    [[0, 0], [2, 3], [1, 3], [1, 2]],
+    [[2, 3], [0, 0], [0, 3], [0, 2]],
+    [[1, 3], [0, 3], [0, 0], [0, 1]],
+    [[1, 2], [0, 2], [0, 1], [0, 0]],
+];
 
-/// One suit's distances and, per kind j of the suit, the distances with one more copy of j (NO_KIND if not drawable).
-///
-/// One more tile lowers each distance by 0 or 1, so a kind passes a budget b iff base is below b in some lane, or
-/// equal to a positive b in a lane the kind lowers.
-pub(super) struct Suit {
-    base: V16,
-    rbase: V16,
-    plus: [V16; 9],
-    /// The drawable kinds (bit j: held < 4, in the suit).
-    kinds: u64,
-    /// Per lane, the drawable kinds whose draw lowers it.
-    steps: [u16; 16],
+/// The concealed tiles of one suit.
+#[derive(Clone, Copy)]
+struct Part {
+    code: usize,
+    s: &'static Suit,
+    /// Its distances reversed (simd::reversed).
+    rev: V16,
 }
 
-impl Suit {
-    /// The kinds (bit j) whose draw lowers the standard shanten under the budget b (`budget_rev`).
-    #[inline]
-    pub(super) fn lowering(&self, b: V) -> u64 {
-        let base = V::load(&self.base);
-        if base.lt_mask(b) != 0 {
-            return self.kinds;
+impl Part {
+    fn new(g: usize, code: usize, sets: usize) -> Self {
+        let s = suit(g, code);
+        Part {
+            code,
+            s,
+            rev: reversed(&s.base, sets),
         }
-        let mut eq = base.eq_mask(b) & !b.eq_mask(V::splat(0));
-        let mut out = 0u16;
-        while eq != 0 {
-            out |= self.steps[eq.trailing_zeros() as usize];
-            eq &= eq - 1;
-        }
-        u64::from(out)
     }
 }
 
-/// The suit codes met in one root's search (built once each; `sets`: the hand's).
-pub(super) struct Suits {
-    sets: usize,
-    index: FastMap<u32, u32>,
-    pub(super) all: Vec<Suit>,
-}
-
-thread_local! {
-    /// One memo per thread, cleared per root (its allocations kept).
-    pub(super) static SUITS: std::cell::RefCell<Suits> = std::cell::RefCell::new(Suits::new(4));
+/// A hand of four suits: the suits, per pair of suits the reversed distances of both together, per suit those of the
+/// other three.
+#[derive(Clone, Copy)]
+struct Suits {
+    d: [Part; 4],
+    pair: [[V16; 4]; 4],
+    rest: [V16; 4],
 }
 
 impl Suits {
-    pub(super) fn new(sets: usize) -> Self {
-        let mut index = FastMap::default();
-        index.reserve(512);
-        Suits {
-            sets,
-            index,
-            all: Vec::with_capacity(512),
-        }
-    }
-
-    /// Empty for a hand that must make `sets` sets.
-    pub(super) fn reset(&mut self, sets: usize) {
-        self.sets = sets;
-        self.index.clear();
-        self.all.clear();
-    }
-
-    pub(super) fn get(&mut self, g: usize, code: usize) -> usize {
-        let key = (g as u32) << 24 | code as u32;
-        if let Some(&i) = self.index.get(&key) {
-            return i as usize;
-        }
-        let n = if g < 3 { 9 } else { 7 };
-        let plus: [V16; 9] = std::array::from_fn(|j| {
-            if j < n && code / P5[j] % 5 < 4 {
-                suit_v16(g, code + P5[j])
-            } else {
-                NO_KIND
+    fn new(d: [Part; 4]) -> Self {
+        let mut pair = [[[0u8; 16]; 4]; 4];
+        for i in 0..4 {
+            for j in i + 1..4 {
+                pair[i][j] = corr16(&d[i].s.base, &d[j].rev);
+                pair[j][i] = pair[i][j];
             }
+        }
+        let rest = std::array::from_fn(|g| {
+            let [i, j] = OTHERS[g][(g + 1) % 4];
+            corr16(&d[(g + 1) % 4].s.base, &pair[i][j])
         });
-        let base = suit_v16(g, code);
-        let mut kinds = 0u64;
-        let mut steps = [0u16; 16];
-        for (j, p) in plus.iter().enumerate().filter(|(_, p)| **p != NO_KIND) {
-            kinds |= 1 << j;
-            for l in 0..16 {
-                debug_assert!(p[l] <= base[l] && p[l] + 1 >= base[l]);
-                steps[l] |= u16::from(p[l] < base[l]) << j;
+        Suits { d, pair, rest }
+    }
+
+    /// The hand with suit g replaced by `p`.
+    fn with(&self, g: usize, p: Part) -> Self {
+        let mut out = *self;
+        out.d[g] = p;
+        for o in (0..4).filter(|&o| o != g) {
+            out.pair[g][o] = corr16(&p.s.base, &self.d[o].rev);
+            out.pair[o][g] = out.pair[g][o];
+        }
+        for o in (0..4).filter(|&o| o != g) {
+            let [i, _] = OTHERS[g][o];
+            out.rest[o] = corr16(&self.d[i].s.base, &out.pair[g][6 - g - o - i]);
+        }
+        out
+    }
+
+    /// The hand with both changes: `a` differs from `root` in suit ga, `c` in another suit gc.
+    fn join(root: &Self, a: &Self, ga: usize, c: &Self, gc: usize) -> Self {
+        let [i, j] = OTHERS[ga][gc];
+        let mut out = *a;
+        out.d[gc] = c.d[gc];
+        for o in [i, j] {
+            out.pair[gc][o] = c.pair[gc][o];
+            out.pair[o][gc] = c.pair[gc][o];
+        }
+        out.pair[ga][gc] = corr16(&a.d[ga].s.base, &c.d[gc].rev);
+        out.pair[gc][ga] = out.pair[ga][gc];
+        out.rest[ga] = c.rest[ga];
+        out.rest[i] = corr16(&root.d[j].s.base, &out.pair[ga][gc]);
+        out.rest[j] = corr16(&root.d[i].s.base, &out.pair[ga][gc]);
+        out
+    }
+
+    /// The tiles missing to the sets and the pair.
+    #[inline]
+    fn missing(&self) -> i32 {
+        i32::from(finish_rev(&self.d[0].s.base, &self.rest[0]))
+    }
+
+    /// The kinds whose draw leaves fewer than `n` tiles missing.
+    #[inline]
+    fn below(&self, n: i32) -> u64 {
+        (0..4).fold(0, |e, g| {
+            e | self.d[g].s.lowering(budget_rev(&self.rest[g], n as u8)) << (9 * g)
+        })
+    }
+
+    /// Per kind t of `need` (whose draw leaves the shanten at `sh` or above), the kinds whose draw after it gets the
+    /// standard form below `sh`.  `missing`: the tiles missing; `alone`: the kinds that lower that by themselves.
+    fn draws(&self, sh: i32, missing: i32, alone: u64, need: u64) -> [u64; 34] {
+        let pairs = if missing <= sh + 2 {
+            self.together(sh as u8 + 2, need)
+        } else {
+            [[[0; 16]; 4]; 4]
+        };
+        let alone = if missing == sh + 1 { alone } else { 0 };
+        let mut out = [0u64; 34];
+        for g in (0..4).filter(|&g| need >> (9 * g) & SUIT != 0) {
+            let budget = budget_rev(&self.rest[g], sh as u8 + 1);
+            let (alone, pairs) = (alone & !(SUIT << (9 * g)), &pairs[g]);
+            for i in bits(need >> (9 * g) & SUIT) {
+                let other = (0..4).fold(alone, |e, o| e | u64::from(pairs[o][i]) << (9 * o));
+                out[9 * g + i] =
+                    other | suit(g, self.d[g].code + P5[i]).lowering(budget) << (9 * g);
             }
         }
-        self.all.push(Suit {
-            base,
-            rbase: reversed(&base, self.sets),
-            plus,
-            kinds,
-            steps,
-        });
-        self.index.insert(key, self.all.len() as u32 - 1);
-        self.all.len() - 1
+        out
     }
-}
 
-/// The improving kinds (bit t) of the bases hand - kinds[j] with their shanten `sh`, effective kinds `eff` and
-/// unseen ukeire `u0`.
-///
-/// Each pair {a, c} of held tiles gives Z = hand - a - c, so the candidate hands of base a with discard c and of
-/// base c with discard a are both Z + t and are evaluated once.
-pub(super) fn improving_in(
-    suits: &mut Suits,
-    hand: &Counts,
-    kinds: &[usize],
-    sh: &[i8],
-    eff: &[u64],
-    u0: &[u32],
-    unseen: &[u8; 34],
-) -> Vec<u64> {
-    let sets = suits.sets;
-    let nb = kinds.len();
-    let closed = sets == 4;
-    let pl = planes(unseen);
-    let codes14: [usize; 4] = std::array::from_fn(|g| code(hand, g));
-    let si14: [usize; 4] = std::array::from_fn(|g| suits.get(g, codes14[g]));
-    let forms14 = Forms::of(hand);
-    let mut imp = vec![0u64; nb];
-    for ja in 0..nb {
-        for jc in ja..nb {
-            let (a, c) = (kinds[ja], kinds[jc]);
-            if ja == jc && hand[a] < 2 {
-                continue;
-            }
-            let mut z = *hand;
-            z[a] -= 1;
-            z[c] -= 1;
-            let room = below4(&z);
-            // base a with the discard c, base c with the discard a: the draws still open
-            let ta = room & !eff[ja] & !(1u64 << c) & !imp[ja];
-            let tc = if ja == jc {
-                0
-            } else {
-                room & !eff[jc] & !(1u64 << a) & !imp[jc]
-            };
-            if ta | tc == 0 {
-                continue;
-            }
-            let mut codes = codes14;
-            let mut si = si14;
-            for x in [a, c] {
-                let (g, i) = group(x);
-                codes[g] -= P5[i];
-            }
-            for x in [a, c] {
-                let g = group(x).0;
-                si[g] = suits.get(g, codes[g]);
-            }
-            // reversed rests: rr1[g] of suit g (the other three suits), rr2[g1][g] of the pair {g1, g} (the other two)
-            let d: [&V16; 4] = std::array::from_fn(|g| &suits.all[si[g]].base);
-            let rd: [&V16; 4] = std::array::from_fn(|g| &suits.all[si[g]].rbase);
-            let (q01, q23) = (corr16(d[2], rd[3]), corr16(d[0], rd[1]));
-            let (q02, q03, q12, q13) = (
-                corr16(d[1], rd[3]),
-                corr16(d[1], rd[2]),
-                corr16(d[0], rd[3]),
-                corr16(d[0], rd[2]),
-            );
-            let rr2 = [
-                [q01, q01, q02, q03],
-                [q01, q01, q12, q13],
-                [q02, q12, q23, q23],
-                [q03, q13, q23, q23],
-            ];
-            let rr1 = [
-                corr16(d[1], &q01),
-                corr16(d[0], &q01),
-                corr16(d[3], &q23),
-                corr16(d[2], &q23),
-            ];
-            let forms = closed.then(|| {
-                forms14
-                    .minus(a, hand[a])
-                    .minus(c, hand[c] - u8::from(a == c))
-            });
-            for t in bits(ta | tc) {
-                let (g1, i) = group(t);
-                let dt = suits.all[si[g1]].plus[i];
-                let std = i32::from(finish_rev(&dt, &rr1[g1]));
-                let fp = forms.map(|f| f.plus(t, z[t]));
-                let s = fp.map_or(std - 1, |f| f.shanten(std));
-                let need_a = ta >> t & 1 != 0 && s == i32::from(sh[ja]);
-                let need_c = tc >> t & 1 != 0 && s == i32::from(sh[jc]);
-                if !(need_a || need_c) {
+    /// Per suit g, other suit o and kind i of g, the kinds of o that make with i two lanes adding up to `total` both
+    /// one lower (for the suits that `need` has kinds of).
+    fn together(&self, total: u8, need: u64) -> [[W16; 4]; 4] {
+        let mut out = [[[0u16; 16]; 4]; 4];
+        let want = V::splat(total);
+        // the lanes of each suit that can be part of such a total and that a draw lowers
+        let lanes: [u32; 4] = std::array::from_fn(|g| {
+            let least = V::load(&self.d[g].s.base).adds(V::load(&self.rest[g]));
+            least.lt_mask(V::splat(total + 1)) & u32::from(self.d[g].s.lanes)
+        });
+        for ga in 0..4 {
+            for gb in ga + 1..4 {
+                let (na, nb) = (need >> (9 * ga) & SUIT != 0, need >> (9 * gb) & SUIT != 0);
+                if !(na || nb) || lanes[ga] == 0 || lanes[gb] == 0 {
                     continue;
                 }
-                let it = suits.get(g1, codes[g1] + P5[i]);
-                let t1 = (s + 1) as u8;
-                let mut e = suits.all[it].lowering(budget_rev(&rr1[g1], t1)) << (9 * g1);
-                for g in (0..4).filter(|&g| g != g1) {
-                    e |= suits.all[si[g]].lowering(budget_rev(&corr16(&dt, &rr2[g1][g]), t1))
-                        << (9 * g);
+                let (a, b) = (self.d[ga].s, self.d[gb].s);
+                let [i, j] = OTHERS[ga][gb];
+                let (rest, base) = (Shifts::new(&self.pair[i][j]), V::load(&b.base));
+                let (mut ab, mut back) = ([0u16; 16], [0u16; 16]);
+                for la in bits(u64::from(lanes[ga])) {
+                    let hit = rest
+                        .by(la)
+                        .adds(V::splat(a.base[la]))
+                        .adds(base)
+                        .eq(want)
+                        .wide();
+                    let ka = a.steps[la];
+                    let mut kb = 0;
+                    for l in 0..16 {
+                        kb |= hit[l] & b.steps[l];
+                        back[l] |= hit[l] & ka;
+                    }
+                    spread(&mut ab, ka, kb);
                 }
-                if let Some(f) = fp {
-                    e |= f.lowering(s);
-                }
-                let u = plane_sum(e, &pl) - i32::from(e >> t & 1 != 0 && unseen[t] > 0);
-                if need_a && u > u0[ja] as i32 {
-                    imp[ja] |= 1 << t;
-                }
-                if need_c && u > u0[jc] as i32 {
-                    imp[jc] |= 1 << t;
+                out[ga][gb] = ab;
+                if nb {
+                    let mut ba = [0u16; 16];
+                    bits(u64::from(lanes[gb])).for_each(|l| spread(&mut ba, b.steps[l], back[l]));
+                    out[gb][ga] = ba;
                 }
             }
         }
+        out
     }
-    imp
 }
 
-/// `improving_in` for the single base hand - a, with the same result for it.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn improving_one(
-    suits: &mut Suits,
-    hand: &Counts,
-    a: usize,
-    kinds: &[usize],
-    sh: i8,
-    eff: u64,
-    u0: u32,
-    unseen: &[u8; 34],
-) -> u64 {
-    let closed = suits.sets == 4;
-    let pl = planes(unseen);
-    let codes14: [usize; 4] = std::array::from_fn(|g| code(hand, g));
-    let forms14 = Forms::of(hand);
-    let mut imp = 0u64;
-    for &c in kinds {
-        if c == a && hand[a] < 2 {
-            continue;
+/// `what` into the entries whose bit of `at` is set.
+#[inline(always)]
+fn spread(out: &mut W16, at: u16, what: u16) {
+    for (i, o) in out.iter_mut().enumerate() {
+        *o |= if at & 1 << i != 0 { what } else { 0 };
+    }
+}
+
+/// A base's facts.
+#[derive(Clone, Copy)]
+pub(super) struct Base {
+    pub(super) shanten: i8,
+    /// The effective kinds and their unseen copies.
+    pub(super) eff: u64,
+    pub(super) unseen: u32,
+}
+
+/// The bases of a 3n+2 hand.
+pub(super) struct Bases<'a> {
+    hand: &'a Counts,
+    sets: usize,
+    root: Suits,
+    forms: Forms,
+    /// The kinds held, the hand without one copy of each.
+    pub(super) kinds: Vec<usize>,
+    less: Vec<Suits>,
+}
+
+impl<'a> Bases<'a> {
+    pub(super) fn new(hand: &'a Counts, sets: usize) -> Self {
+        let root = Suits::new(std::array::from_fn(|g| Part::new(g, code(hand, g), sets)));
+        let kinds: Vec<usize> = (0..34).filter(|&k| hand[k] > 0).collect();
+        let less = kinds
+            .iter()
+            .map(|&k| {
+                let (g, i) = group(k);
+                root.with(g, Part::new(g, root.d[g].code - P5[i], sets))
+            })
+            .collect();
+        Bases {
+            hand,
+            sets,
+            root,
+            forms: Forms::of(hand),
+            kinds,
+            less,
         }
-        let mut z = *hand;
-        z[a] -= 1;
-        z[c] -= 1;
-        let ta = below4(&z) & !eff & !(1u64 << c) & !imp;
-        if ta == 0 {
-            continue;
-        }
-        let mut codes = codes14;
-        let mut si: [usize; 4] = [0; 4];
-        for x in [a, c] {
-            let (g, i) = group(x);
-            codes[g] -= P5[i];
-        }
-        for (g, s) in si.iter_mut().enumerate() {
-            *s = suits.get(g, codes[g]);
-        }
-        let d: [&V16; 4] = std::array::from_fn(|g| &suits.all[si[g]].base);
-        let rd: [&V16; 4] = std::array::from_fn(|g| &suits.all[si[g]].rbase);
-        let (q01, q23) = (corr16(d[2], rd[3]), corr16(d[0], rd[1]));
-        let (q02, q03, q12, q13) = (
-            corr16(d[1], rd[3]),
-            corr16(d[1], rd[2]),
-            corr16(d[0], rd[3]),
-            corr16(d[0], rd[2]),
+    }
+
+    /// The shanten of the whole hand.
+    pub(super) fn shanten(&self) -> i8 {
+        let std = self.root.missing();
+        (if self.sets == 4 {
+            self.forms.shanten(std)
+        } else {
+            std - 1
+        }) as i8
+    }
+
+    /// The facts of the base without kinds[j].
+    pub(super) fn base(&self, j: usize, unseen: &[u8; 34]) -> Base {
+        let (s, k) = (&self.less[j], self.kinds[j]);
+        let (shanten, eff) = facts(
+            s,
+            (self.sets == 4).then(|| self.forms.minus(k, self.hand[k])),
         );
-        let rr2 = [
-            [q01, q01, q02, q03],
-            [q01, q01, q12, q13],
-            [q02, q12, q23, q23],
-            [q03, q13, q23, q23],
-        ];
-        let rr1 = [
-            corr16(d[1], &q01),
-            corr16(d[0], &q01),
-            corr16(d[3], &q23),
-            corr16(d[2], &q23),
-        ];
-        let forms = closed.then(|| {
-            forms14
-                .minus(a, hand[a])
-                .minus(c, hand[c] - u8::from(a == c))
-        });
-        for t in bits(ta) {
-            let (g1, i) = group(t);
-            let dt = suits.all[si[g1]].plus[i];
-            let std = i32::from(finish_rev(&dt, &rr1[g1]));
-            let fp = forms.map(|f| f.plus(t, z[t]));
-            let s = fp.map_or(std - 1, |f| f.shanten(std));
-            if s != i32::from(sh) {
-                continue;
-            }
-            let it = suits.get(g1, codes[g1] + P5[i]);
-            let t1 = (s + 1) as u8;
-            let mut e = suits.all[it].lowering(budget_rev(&rr1[g1], t1)) << (9 * g1);
-            for g in (0..4).filter(|&g| g != g1) {
-                e |=
-                    suits.all[si[g]].lowering(budget_rev(&corr16(&dt, &rr2[g1][g]), t1)) << (9 * g);
-            }
-            if let Some(f) = fp {
-                e |= f.lowering(s);
-            }
-            let u = plane_sum(e, &pl) - i32::from(e >> t & 1 != 0 && unseen[t] > 0);
-            if u > u0 as i32 {
-                imp |= 1 << t;
-            }
+        Base {
+            shanten,
+            eff,
+            unseen: bits(eff).map(|x| u32::from(unseen[x])).sum(),
         }
     }
-    imp
+
+    /// Per kind t the kinds that base j with t accepts, below the base's shanten (all kinds where t is effective or
+    /// held four times already): no 13 of those 14 tiles accept more.
+    fn accepts(&self, j: usize, b: &Base) -> [u64; 34] {
+        let (s, k) = (&self.less[j], self.kinds[j]);
+        let mut h = *self.hand;
+        h[k] -= 1;
+        let mut out = [u64::MAX; 34];
+        if s.d.iter().any(|p| p.s.full()) {
+            return out; // (one suit of 13 tiles: the tables end at 14)
+        }
+        let (sh, need) = (i32::from(b.shanten), below4(&h) & !b.eff);
+        let forms = (self.sets == 4)
+            .then(|| self.forms.minus(k, self.hand[k]))
+            .filter(|f| f.other() < sh + 2);
+        let rows = s.draws(sh, s.missing(), b.eff, need);
+        bits(need)
+            .for_each(|t| out[t] = rows[t] | forms.map_or(0, |f| f.plus(t, h[t]).lowering(sh)));
+        out
+    }
+
+    /// The improving kinds (bit t) of the bases given (None: not wanted).
+    ///
+    /// Each pair {a, c} of held tiles gives Z = hand - a - c, so the candidate hands of base a with discard c and of
+    /// base c with discard a are both Z + t and are evaluated once.
+    pub(super) fn improving(&self, bases: &[Option<Base>], unseen: &[u8; 34]) -> Vec<u64> {
+        let (hand, pl) = (self.hand, planes(unseen));
+        let mut imp = vec![0u64; bases.len()];
+        // the tiles least missed first: most improving kinds show with them, and the other pairs have little left to do
+        let mut order: Vec<usize> = (0..bases.len()).collect();
+        order.sort_by_key(|&j| bases[j].map_or((i8::MAX, 0), |b| (b.shanten, u32::MAX - b.unseen)));
+        let accepts: Vec<[u64; 34]> = bases
+            .iter()
+            .enumerate()
+            .map(|(j, b)| b.map_or([u64::MAX; 34], |b| self.accepts(j, &b)))
+            .collect();
+        // the unseen copies of the kinds e after the draw t
+        let left =
+            |e: u64, t: usize| plane_sum(e, &pl) - i32::from(e >> t & 1 != 0 && unseen[t] > 0);
+        for (n, &ja) in order.iter().enumerate() {
+            for &jc in &order[n..] {
+                let (a, c) = (self.kinds[ja], self.kinds[jc]);
+                if ja == jc && hand[a] < 2 || bases[ja].is_none() && bases[jc].is_none() {
+                    continue;
+                }
+                let mut z = *hand;
+                z[a] -= 1;
+                z[c] -= 1;
+                // base a with the discard c, base c with the discard a: the draws still open.  Z + t accepts what both
+                // bases with t accept at most (at the same shanten or, the other one's, a higher)
+                let room = below4(&z);
+                let sh = |j: usize| bases[j].map_or(i32::MAX, |b| i32::from(b.shanten));
+                let open = |j: usize, o: usize, out: usize| {
+                    let Some(b) = bases[j] else { return 0 };
+                    let most = |t: usize| {
+                        accepts[j][t]
+                            & if sh(o) >= sh(j) {
+                                accepts[o][t]
+                            } else {
+                                u64::MAX
+                            }
+                    };
+                    bits(room & !b.eff & !(1 << out) & !imp[j])
+                        .filter(|&t| left(most(t), t) > b.unseen as i32)
+                        .fold(0, |m, t| m | 1 << t)
+                };
+                let (ta, tc) = (open(ja, jc, c), if ja == jc { 0 } else { open(jc, ja, a) });
+                if ta | tc == 0 {
+                    continue;
+                }
+                let ((ga, _), (gc, i)) = (group(a), group(c));
+                let s = if ga == gc {
+                    self.root.with(
+                        ga,
+                        Part::new(ga, self.less[ja].d[ga].code - P5[i], self.sets),
+                    )
+                } else {
+                    Suits::join(&self.root, &self.less[ja], ga, &self.less[jc], gc)
+                };
+                let forms = (self.sets == 4).then(|| {
+                    self.forms
+                        .minus(a, hand[a])
+                        .minus(c, hand[c] - u8::from(a == c))
+                });
+                let missing = s.missing();
+                let alone = s.below(missing);
+                // the shanten of Z + t: `now`, or one less for t in `lower`
+                let other = forms.map_or(i32::MAX, |f| f.other());
+                let now = other.min(missing - 1);
+                let lower = if missing - 1 == now { alone } else { 0 }
+                    | forms
+                        .filter(|_| other == now)
+                        .map_or(0, |f| f.lowering(now));
+                let at = |sh: i32| {
+                    if sh == now {
+                        !lower
+                    } else if sh == now - 1 {
+                        lower
+                    } else {
+                        0
+                    }
+                };
+                let (sa, sc) = (sh(ja), sh(jc));
+                let (ta, tc) = (ta & at(sa), tc & at(sc));
+                for (target, need) in [
+                    (sa, ta | if sc == sa { tc } else { 0 }),
+                    (sc, if sc == sa { 0 } else { tc }),
+                ] {
+                    if need == 0 {
+                        continue;
+                    }
+                    let rows = s.draws(target, missing, alone, need);
+                    for t in bits(need) {
+                        let mut e = rows[t];
+                        if let Some(f) = forms.filter(|_| other < target + 2) {
+                            e |= f.plus(t, z[t]).lowering(target);
+                        }
+                        let u = left(e, t);
+                        for (j, open) in [(ja, ta), (jc, tc)] {
+                            if open >> t & 1 != 0
+                                && target == sh(j)
+                                && bases[j].is_some_and(|b| u > b.unseen as i32)
+                            {
+                                imp[j] |= 1 << t;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        imp
+    }
 }
 
-/// The shanten and effective kinds of a 3n+1 hand from its suit codes (and `Forms` for a closed hand).
-pub(super) fn eff_fast(suits: &mut Suits, codes: &[usize; 4], forms: Option<Forms>) -> (i8, u64) {
-    let si: [usize; 4] = std::array::from_fn(|g| suits.get(g, codes[g]));
-    let d: [&V16; 4] = std::array::from_fn(|g| &suits.all[si[g]].base);
-    let rd: [&V16; 4] = std::array::from_fn(|g| &suits.all[si[g]].rbase);
-    let (q01, q23) = (corr16(d[2], rd[3]), corr16(d[0], rd[1]));
-    let rr1 = [
-        corr16(d[1], &q01),
-        corr16(d[0], &q01),
-        corr16(d[3], &q23),
-        corr16(d[2], &q23),
-    ];
-    let std = i32::from(finish_rev(d[0], &rr1[0]));
-    let s = forms.map_or(std - 1, |f| f.shanten(std));
-    let t1 = (s + 1) as u8;
-    let mut e = (0..4).fold(0, |e, g| {
-        e | suits.all[si[g]].lowering(budget_rev(&rr1[g], t1)) << (9 * g)
-    });
-    if let Some(f) = forms {
-        e |= f.lowering(s);
-    }
-    (s as i8, e)
+/// The shanten and effective kinds of a 3n+1 hand (`forms`: of a closed one).
+fn facts(s: &Suits, forms: Option<Forms>) -> (i8, u64) {
+    let std = s.missing();
+    let sh = forms.map_or(std - 1, |f| f.shanten(std));
+    (
+        sh as i8,
+        s.below(sh + 1) | forms.map_or(0, |f| f.lowering(sh)),
+    )
+}
+
+/// `facts` of a hand from scratch.
+#[cfg(test)]
+pub(super) fn eff_fast(hand: &Counts, sets: usize) -> (i8, u64) {
+    let s = Suits::new(std::array::from_fn(|g| Part::new(g, code(hand, g), sets)));
+    facts(&s, (sets == 4).then(|| Forms::of(hand)))
 }

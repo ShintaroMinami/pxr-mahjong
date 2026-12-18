@@ -114,17 +114,29 @@ fn compare_improving(seed: u64, rounds: usize) -> usize {
         let sh: Vec<i8> = fs.iter().map(|f| f.shanten).collect();
         let eff: Vec<u64> = fs.iter().map(|f| f.eff).collect();
         let u0: Vec<u32> = fs.iter().map(|f| f.uv as u32).collect();
-        let a = improving_in(
-            &mut Suits::new(sets),
-            &hand,
-            &kinds,
-            &sh,
-            &eff,
-            &u0,
-            &unseen,
-        );
+        let bases = Bases::new(&hand, sets);
+        let all: Vec<Option<Base>> = (0..kinds.len())
+            .map(|j| Some(bases.base(j, &unseen)))
+            .collect();
+        for (b, f) in all.iter().flatten().zip(&fs) {
+            assert_eq!(
+                (b.shanten, b.eff, f64::from(b.unseen)),
+                (f.shanten, f.eff, f.uv),
+                "{hand:?} sets {sets}"
+            );
+        }
+        let a = bases.improving(&all, &unseen);
         let b = improving_ref(&hand, sets, &kinds, &sh, &eff, &u0, &unseen);
         assert_eq!(a, b, "{hand:?} sets {sets}");
+        // some of the bases alone
+        let some: Vec<Option<Base>> = all.iter().map(|&b| b.filter(|_| next(3) == 0)).collect();
+        for (j, i) in bases.improving(&some, &unseen).into_iter().enumerate() {
+            assert_eq!(
+                i,
+                if some[j].is_some() { a[j] } else { 0 },
+                "{hand:?} sets {sets}"
+            );
+        }
     }
     rounds
 }
@@ -136,9 +148,7 @@ fn compare_eff(seed: u64, rounds: usize) -> usize {
         let melds = round % 5;
         let sets = 4 - melds;
         let hand = random_hand(&mut next, 13 - 3 * melds);
-        let mut suits = Suits::new(sets);
-        let codes: [usize; 4] = std::array::from_fn(|g| code(&hand, g));
-        let (s, e) = eff_fast(&mut suits, &codes, (sets == 4).then(|| Forms::of(&hand)));
+        let (s, e) = eff_fast(&hand, sets);
         let hs = HandShanten::new(&hand, sets);
         assert_eq!(
             (s, e),

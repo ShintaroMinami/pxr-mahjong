@@ -1,4 +1,4 @@
-"""A match chunk on yamawake's standard split-fixed walls: side A against side B, every wall in all its rotations.
+"""A match chunk on yamawake's standard split walls: side A against side B, every wall in all its rotations.
 
     python -m pxr_mahjong.arena.match --agent pxr:<model> --opponent suzume --walls 1000 --out <dir>
 """
@@ -24,7 +24,7 @@ THREAD_VARS = ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "RA
                "VECLIB_MAXIMUM_THREADS")
 OUTPUTS = ("summary.json", "scores.npz", "partial.json")
 PER_SLOT = 171                  # approximate decisions per hanchan of an observation-lane slot (for the ETA)
-DATASET = "walls: yamawake standard split-fixed set"
+NOTE = "walls: yamawake standard split set"
 
 
 def add_match_args(ap: argparse.ArgumentParser, launch: bool = False) -> None:
@@ -45,7 +45,7 @@ def add_match_args(ap: argparse.ArgumentParser, launch: bool = False) -> None:
     ap.add_argument("--flight", type=int, default=160, help="games in flight")
     ap.add_argument("--group", type=int, default=4, help="games per loop")
     ap.add_argument("--report-every", type=int, default=20, help="running results every N finished games")
-    ap.add_argument("--dataset", default=DATASET, help="the data note recorded in summary.json (models, walls)")
+    ap.add_argument("--note", default=NOTE, help="a free-text note recorded in summary.json (e.g. the models, walls)")
     if not launch:
         for opt, typ in (("--procs", int), ("--chunk", int), ("--every", float)):
             ap.add_argument(opt, type=typ, default=None, help=argparse.SUPPRESS)
@@ -74,7 +74,7 @@ def default_label(spec: str) -> str:
 
 
 def build_agent(spec: str, name: str) -> Any:
-    """The agent of a spec, labelled `name`."""
+    """The agent of a spec, labeled `name`."""
     kind, _, arg = spec.partition(":")
     if kind == "pxr" and arg:
         from pxr_mahjong.play.player import PxrPlayer
@@ -172,7 +172,7 @@ def main(argv: list[str] | None = None) -> None:
     per_game = PER_SLOT * sum(getattr(p, "lane", LANE_OBSERVATION) == LANE_OBSERVATION for p in players)
     per_game = max(per_game // (8 if a.single_kyoku else 1), 1)
     log(f"[start] {a.lineup} {sides[0]} {agents[0].name} (slots {slots[sides[0]]}) vs {sides[1]} {agents[1].name} "
-        f"(slots {slots[sides[1]]}), standard split-fixed walls {a.offset} .. {a.offset + a.walls - 1} (wall ids "
+        f"(slots {slots[sides[1]]}), standard split walls {a.offset} .. {a.offset + a.walls - 1} (wall ids "
         f"from {wall0}) x {rot} rotations = {games} {'single kyoku' if a.single_kyoku else 'hanchan'}, flight "
         f"{flight}, group {a.group}; out {out}")
     rep = Running(out, wall0, a.report_every, slots, log)
@@ -193,7 +193,7 @@ def main(argv: list[str] | None = None) -> None:
          "walls": a.walls, "offset": a.offset, "seconds": float(r.seconds),
          "names": {side: ag.name for side, ag in zip(sides, agents)},
          "settings": {side: ag.describe() for side, ag in zip(sides, agents)},
-         "dataset": a.dataset, "config": args_config(a)}
+         "note": a.note, "config": args_config(a)}
     s.update(S.match_stats(scores, sos, S.final_pts(scores, r.rule), a.walls, int(r.protocol["rotations"]), slots,
                            wall0, out / "logs"))
     s["time_stats"] = [{"name": n, "decisions": d, "seconds": t, "ms_per_decision": 1e3 * t / max(d, 1)}

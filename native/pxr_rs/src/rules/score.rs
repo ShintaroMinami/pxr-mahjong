@@ -292,7 +292,7 @@ fn sets_of(
 }
 
 /// The ron yaku check of one seat: its melds and winds.
-pub(crate) struct RonYaku {
+pub struct RonYaku {
     melds: Vec<Meld>,
     meld_counts: Counts,
     seat: u8,
@@ -301,7 +301,7 @@ pub(crate) struct RonYaku {
 
 impl RonYaku {
     /// Winds as kinds 27..30.
-    pub(crate) fn new(seat_wind: u8, round_wind: u8, melds: &Melds) -> Self {
+    pub fn new(seat_wind: u8, round_wind: u8, melds: &Melds) -> Self {
         let mut meld_counts = [0u8; 34];
         let mut ms = Vec::with_capacity(melds.len());
         for (kind, tiles) in melds {
@@ -323,7 +323,7 @@ impl RonYaku {
     }
 
     /// Whether a ron on kind `win` completes the concealed `hand13` with a yaku.
-    pub(crate) fn has_yaku(&self, hand13: &Counts, win: usize) -> bool {
+    pub fn has_yaku(&self, hand13: &Counts, win: usize) -> bool {
         let melds = &self.melds;
         let mut c = *hand13;
         c[win] += 1;

@@ -1,0 +1,119 @@
+//! The engine's binding helpers, for any `Plug`: the Python classes over `Engine<P>` (`pxr_rs.Engine`, and
+//! extensions' own) are one-liners over these.
+
+use pyo3::buffer::PyBuffer;
+use pyo3::exceptions::{PyRuntimeError, PyValueError};
+use pyo3::prelude::*;
+use pyo3::types::PyBytes;
+
+use crate::play::batch::{Layout, Sizes};
+use crate::play::engine::Engine;
+use crate::play::game::Walls;
+use crate::play::plug::Plug;
+
+/// The buffer's bytes, and its arrays as (name, element type, offset in bytes, shape, which of `Room` is the first
+/// dimension).
+pub type Table = (
+    usize,
+    Vec<(&'static str, &'static str, usize, Vec<usize>, usize)>,
+);
+
+/// A buffer's room, or a batch's rows: decisions, game rows, new events, discards after a call.
+pub type Room = (usize, usize, usize, usize);
+
+/// A batch as `collect` gives it: its rows in each of the room's dimensions, the new kyoku rows and the most new
+/// events of a game row.
+pub type Got = (Room, usize, usize);
+
+fn layout((m, u, e, t): Room) -> Layout {
+    Layout::new(Sizes { m, u, e, t })
+}
+
+/// int32 values as little-endian bytes.
+pub fn i32_bytes<'py, 'a>(py: Python<'py>, v: impl Iterator<Item = &'a i32>) -> Bound<'py, PyBytes> {
+    PyBytes::new(py, &v.flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>())
+}
+
+/// The walls of games by their seeds and wall blobs, and their seats played from outside (a mask per game, or none).
+///
+/// # Errors
+/// Lengths that do not match, or a blob that is no wall.
+pub fn parse(seeds: &[u64], blobs: &[Vec<u8>], outside: &[u8]) -> PyResult<Vec<Walls>> {
+    if seeds.len() != blobs.len() || !(outside.is_empty() || outside.len() == seeds.len()) {
+        return Err(PyValueError::new_err(
+            "one wall blob per seed, and one outside mask per seed or none",
+        ));
+    }
+    let mut w: Vec<Walls> = seeds
+        .iter()
+        .zip(blobs)
+        .map(|(&s, w)| Walls::parse(s, w))
+        .collect::<Result<_, _>>()
+        .map_err(PyValueError::new_err)?;
+    w.iter_mut().zip(outside).for_each(|(w, &m)| w.outside = m);
+    Ok(w)
+}
+
+/// The arrays of a buffer with this room.
+pub fn table(room: Room) -> Table {
+    let l = layout(room);
+    (l.bytes, l.table())
+}
+
+/// Play on and write the next batch into `buffer` (laid out as `table(room)`); None when every game is over.
+///
+/// # Errors
+/// A buffer that is not writable, contiguous, as large as the room and aligned to 4 bytes, or the engine's error.
+pub fn collect<P: Plug>(
+    e: &mut Engine<P>,
+    py: Python<'_>,
+    buffer: &PyBuffer<u8>,
+    room: Room,
+) -> PyResult<Option<Got>> {
+    let l = layout(room);
+    if buffer.readonly() || !buffer.is_c_contiguous() || buffer.len_bytes() < l.bytes {
+        return Err(PyValueError::new_err(format!(
+            "a writable contiguous buffer of {} bytes is needed",
+            l.bytes
+        )));
+    }
+    let base = buffer.buf_ptr() as usize;
+    if base % 4 != 0 {
+        return Err(PyValueError::new_err(
+            "the buffer must be aligned to 4 bytes",
+        ));
+    }
+    // `buffer` keeps the memory alive; the caller leaves it alone until the call returns.
+    let c = py
+        .detach(|| unsafe { e.collect(base as *mut u8, &l) })
+        .map_err(PyRuntimeError::new_err)?;
+    Ok(c.map(|c| {
+        (
+            (c.sizes.m, c.sizes.u, c.sizes.e, c.sizes.t),
+            c.fresh,
+            c.window,
+        )
+    }))
+}
+
+/// The last batch's decisions of seats played from outside: how many, and their lines (play::outside::request).
+pub fn asked<'py, P: Plug>(e: &Engine<P>, py: Python<'py>) -> (usize, Bound<'py, PyBytes>) {
+    (e.core.n_asked, PyBytes::new(py, &e.core.asked))
+}
+
+/// The replies to `asked`: one mjai action per line, in its order (before the next `collect`).
+///
+/// # Errors
+/// The engine's.
+pub fn answer<P: Plug>(e: &mut Engine<P>, py: Python<'_>, replies: &PyBuffer<u8>) -> PyResult<()> {
+    let r = replies.to_vec(py)?;
+    py.detach(|| e.answer(&r)).map_err(PyRuntimeError::new_err)
+}
+
+/// The games finished since the last call: (index, final scores, the log's lines).
+pub fn finished<P: Plug>(e: &mut Engine<P>) -> Vec<(i32, [i32; 4], Vec<String>)> {
+    std::mem::take(&mut e.core.finished)
+        .into_iter()
+        .map(|f| (f.id, f.scores, f.log))
+        .collect()
+}

@@ -12,8 +12,8 @@ use crate::rules::shanten::{BIG, suit_packed};
 
 /// 16 u8 lanes: a suit's distances (lane 8h + m = d[h][m], BIG-coded, pads BIG) or a budget.
 pub(super) type V16 = [u8; 16];
-/// The lanes of a kind that cannot be drawn (held 4 times, or no such kind in the suit): never below a budget.
-pub(super) const NO_KIND: V16 = [u8::MAX; 16];
+/// 16 u16 lanes (one per lane of a V16, or one per kind of a suit).
+pub(super) type W16 = [u16; 16];
 
 #[cfg(test)]
 pub(super) fn v16(d: &Dist) -> V16 {
@@ -148,15 +148,23 @@ impl V {
         return (0..16).fold(0, |m, l| m | u32::from(self.0[l] < o.0[l]) << l);
     }
 
-    /// The lanes (bit l) where self == o.
+    /// The lanes where self == o as all ones, the others zero.
     #[inline(always)]
-    pub(crate) fn eq_mask(self, o: V) -> u32 {
+    pub(crate) fn eq(self, o: V) -> V {
         #[cfg(target_arch = "aarch64")]
-        return unsafe { movemask(vceqq_u8(self.0, o.0)) };
+        return unsafe { V(vceqq_u8(self.0, o.0)) };
         #[cfg(target_arch = "x86_64")]
-        return unsafe { _mm_movemask_epi8(_mm_cmpeq_epi8(self.0, o.0)) as u32 };
+        return unsafe { V(_mm_cmpeq_epi8(self.0, o.0)) };
         #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
-        return (0..16).fold(0, |m, l| m | u32::from(self.0[l] == o.0[l]) << l);
+        return V(std::array::from_fn(|l| {
+            if self.0[l] == o.0[l] { u8::MAX } else { 0 }
+        }));
+    }
+
+    /// A lane mask (all ones / zero) in u16 lanes.
+    #[inline(always)]
+    pub(super) fn wide(self) -> W16 {
+        self.store().map(|x| x as i8 as i16 as u16)
     }
 
     /// Lane-wise saturating subtraction.
@@ -187,28 +195,22 @@ impl V {
         return self.0.iter().copied().min().unwrap();
     }
 
-    /// The lanes moved down by SH, lane l taking lane l + SH; `fill` (a splat) in the top SH lanes.
+    /// Lane l takes lane at[l] of self, or `fill[l]` where at[l] is 255 (fill: 0 elsewhere).
     #[inline(always)]
-    pub(crate) fn shift_down<const SH: i32>(self, fill: V) -> V {
+    fn pick(self, at: &V16, fill: &V16) -> V {
         #[cfg(target_arch = "aarch64")]
-        return unsafe { V(vextq_u8::<SH>(self.0, fill.0)) };
-        #[cfg(target_arch = "x86_64")]
-        return unsafe {
-            let high: V16 = std::array::from_fn(|l| if l as i32 >= 16 - SH { u8::MAX } else { 0 });
-            let high = _mm_loadu_si128(high.as_ptr().cast());
-            V(_mm_or_si128(
-                _mm_srli_si128::<SH>(self.0),
-                _mm_and_si128(high, fill.0),
-            ))
-        };
-        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
-        return V(std::array::from_fn(|l| {
-            if l as i32 + SH >= 16 {
-                fill.0[l]
-            } else {
-                self.0[l + SH as usize]
-            }
-        }));
+        return unsafe { V(vqtbl1q_u8(self.0, vld1q_u8(at.as_ptr()))) }.max(V::load(fill));
+        #[cfg(all(target_arch = "x86_64", target_feature = "ssse3"))]
+        return unsafe { V(_mm_shuffle_epi8(self.0, V::load(at).0)) }.max(V::load(fill));
+        #[cfg(not(any(
+            target_arch = "aarch64",
+            all(target_arch = "x86_64", target_feature = "ssse3")
+        )))]
+        {
+            let x = self.store();
+            let got = std::array::from_fn(|l| x.get(usize::from(at[l])).copied().unwrap_or(0));
+            V::load(&got).max(V::load(fill))
+        }
     }
 }
 
@@ -226,32 +228,50 @@ pub(super) fn reversed(x: &V16, sets: usize) -> V16 {
     })
 }
 
-/// BIG in lane 8 (the (1, 0) entry), 0 elsewhere: kept out of row 0's m = 4 by a shift down of 4.
-const LANE8: V16 = {
-    let mut k = [0u8; 16];
-    k[8] = BIG;
-    k
+/// Per lane l, where lane k of a vector shifted down by l comes from (k + l), and BIG in the lanes without a source:
+/// past the end (255 there), and lane 4 shifted by 4, whose source would be the other row's.
+const SHIFT: [(V16, V16); 13] = {
+    let mut out = [([u8::MAX; 16], [BIG; 16]); 13];
+    let mut l = 0;
+    while l < 13 {
+        let mut k = 0;
+        while k + l < 16 {
+            if !(l == 4 && k == 4) {
+                out[l].0[k] = (k + l) as u8;
+                out[l].1[k] = 0;
+            }
+            k += 1;
+        }
+        l += 1;
+    }
+    out
 };
+
+/// rb = reversed(x) shifted down by a lane l (8h + m) that holds a distance: its lane k is x's reversed distance when
+/// two suits take lanes l and k (pad lanes may hold anything).
+pub(super) struct Shifts(V);
+
+impl Shifts {
+    #[inline(always)]
+    pub(super) fn new(rb: &V16) -> Self {
+        Shifts(V::load(rb))
+    }
+
+    #[inline(always)]
+    pub(super) fn by(&self, l: usize) -> V {
+        self.0.pick(&SHIFT[l].0, &SHIFT[l].1)
+    }
+}
 
 /// reversed(conv(a, x)) from rb = reversed(x): the minimum over a's entries of rb shifted down plus the entry,
 /// clamped to BIG (pad lanes may hold anything).
 #[inline]
 pub(super) fn corr16(a: &V16, rb: &V16) -> V16 {
-    let big = V::splat(BIG);
-    let r = V::load(rb);
-    let r4 = r.max(V::load(&LANE8));
-    let x = |l: usize| V::splat(a[l]);
-    let mut out = r.adds(x(0));
-    out = out.min(r.shift_down::<1>(big).adds(x(1)));
-    out = out.min(r.shift_down::<2>(big).adds(x(2)));
-    out = out.min(r.shift_down::<3>(big).adds(x(3)));
-    out = out.min(r4.shift_down::<4>(big).adds(x(4)));
-    out = out.min(r.shift_down::<8>(big).adds(x(8)));
-    out = out.min(r.shift_down::<9>(big).adds(x(9)));
-    out = out.min(r.shift_down::<10>(big).adds(x(10)));
-    out = out.min(r.shift_down::<11>(big).adds(x(11)));
-    out = out.min(r.shift_down::<12>(big).adds(x(12)));
-    out.min(big).store()
+    let s = Shifts::new(rb);
+    let x = |l: usize| s.by(l).adds(V::splat(a[l]));
+    let out = x(0).min(x(1)).min(x(2)).min(x(3)).min(x(4));
+    let out = out.min(x(8)).min(x(9)).min(x(10)).min(x(11)).min(x(12));
+    out.min(V::splat(BIG)).store()
 }
 
 /// rules::shanten `finish(a, x, sets)` from rx = reversed(x).

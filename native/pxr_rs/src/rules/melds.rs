@@ -2,7 +2,7 @@
 
 /// Meld types.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum MeldKind {
+pub enum MeldKind {
     Chi,
     Pon,
     Daiminkan,
@@ -12,18 +12,18 @@ pub(crate) enum MeldKind {
 
 /// One meld: its type and its lowest kind.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Meld {
-    pub(crate) kind: MeldKind,
-    pub(crate) base: u8,
+pub struct Meld {
+    pub kind: MeldKind,
+    pub base: u8,
 }
 
 impl Meld {
-    pub(crate) fn is_kan(self) -> bool {
+    pub fn is_kan(self) -> bool {
         !matches!(self.kind, MeldKind::Chi | MeldKind::Pon)
     }
 
     /// Copies of each kind (kind, count) the meld holds.
-    pub(crate) fn tiles(self) -> [(u8, u8); 3] {
+    pub fn tiles(self) -> [(u8, u8); 3] {
         match self.kind {
             MeldKind::Chi => [(self.base, 1), (self.base + 1, 1), (self.base + 2, 1)],
             MeldKind::Pon => [(self.base, 3), (0, 0), (0, 0)],
@@ -42,10 +42,10 @@ const MELD_KINDS: [MeldKind; 5] = [
 ];
 
 /// Melds as (type, tiles (kind, red)).
-pub(crate) type Melds = [(MeldKind, Vec<(u8, bool)>)];
+pub type Melds = [(MeldKind, Vec<(u8, bool)>)];
 
 /// The meld type of a code (None: not 0..4).
 #[inline]
-pub(crate) fn meld_kind(code: u8) -> Option<MeldKind> {
+pub fn meld_kind(code: u8) -> Option<MeldKind> {
     MELD_KINDS.get(code as usize).copied()
 }

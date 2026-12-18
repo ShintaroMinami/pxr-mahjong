@@ -3,7 +3,7 @@ name = "pxr_rs"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
-description = "Rust extension of pxr-mahjong: mahjong rules, shanten and analytic features"
+description = "Rust extension of pxr-mahjong: mahjong rules, shanten, analytic features and the batched self-play engine"
 license = "MIT"
 publish = false
 
@@ -14,11 +14,13 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 pyo3 = { version = "0.30", default-features = false, features = ["macros"], optional = true }
 rayon = "1"
-yamawake = { git = "https://github.com/ShintaroMinami/yamawake-mahjong-arena", tag = "v0.19.6" }
+serde_json = "1"
+yamawake = { git = "https://github.com/ShintaroMinami/yamawake-mahjong-arena", tag = "v0.21.0" }
 
 [features]
 default = []
-extension-module = ["pyo3/extension-module", "pyo3"]
+py = ["pyo3"]
+extension-module = ["py", "pyo3/extension-module"]
 
 [profile.release]
 lto = true

@@ -3,11 +3,10 @@
 
 use crate::rules::melds::{MeldKind, Melds};
 use crate::rules::score::RonYaku;
-use crate::rules::shanten::{HandShanten, P5, code, group};
 use crate::rules::tiles::{Counts, FIVES, SLOTS, bits, slot_kind};
 
-use super::facts::{Forms, facts, np_sum34, unseen_sum};
-use super::improving::{SUITS, Suits, eff_fast, improving_in, improving_one};
+use super::facts::{facts, np_sum34};
+use super::improving::{Base, Bases};
 use super::{
     C_CHI, C_DAIMINKAN, C_DISCARD, C_KAN, C_PASS, C_RIICHI, Cand, CandRow, Facts, Features, Root,
 };
@@ -97,73 +96,18 @@ fn has_yaku(r: &Root, melds: &Melds, h: &Counts, f: &Facts) -> bool {
 }
 
 pub(super) fn discard_slots(r: &Root, out: &mut Features) {
-    SUITS.with_borrow_mut(|suits| {
-        suits.reset(r.sets);
-        discard_slots_in(suits, r, out);
-    });
-}
-
-fn discard_slots_in(suits: &mut Suits, r: &Root, out: &mut Features) {
-    let (hand, sets) = (&r.hand, r.sets);
-    let kinds: Vec<usize> = (0..34).filter(|&k| hand[k] > 0).collect();
+    let (hand, b) = (&r.hand, Bases::new(&r.hand, r.sets));
     // the bases: every held kind, or (slots_only) the candidates' kinds
-    let bases: Vec<usize> = if r.slots_only {
-        let mut b: Vec<usize> = r
-            .cands
-            .iter()
-            .filter(|c| c.code == C_DISCARD || c.code == C_RIICHI)
-            .map(|c| slot_kind(c.tile as usize))
-            .filter(|&k| hand[k] > 0)
-            .collect();
-        b.sort_unstable();
-        b.dedup();
-        b
-    } else {
-        kinds.clone()
-    };
-    let hands: Vec<Counts> = bases
+    let wanted = r
+        .cands
         .iter()
-        .map(|&k| {
-            let mut h = *hand;
-            h[k] -= 1;
-            h
-        })
+        .filter(|c| c.code == C_DISCARD || c.code == C_RIICHI)
+        .fold(0u64, |m, c| m | 1 << slot_kind(c.tile as usize));
+    let on = |k: usize| !r.slots_only || wanted >> k & 1 != 0;
+    let fs: Vec<Option<Base>> = (0..b.kinds.len())
+        .map(|j| on(b.kinds[j]).then(|| b.base(j, &r.unseen)))
         .collect();
-    let codes14: [usize; 4] = std::array::from_fn(|g| code(hand, g));
-    let forms14 = (sets == 4).then(|| Forms::of(hand));
-    let minus = |k: usize| {
-        let (g, i) = group(k);
-        let mut codes = codes14;
-        codes[g] -= P5[i];
-        (codes, forms14.map(|f| f.minus(k, hand[k])))
-    };
-    let fs: Vec<Facts> = bases
-        .iter()
-        .map(|&k| {
-            let (codes, forms) = minus(k);
-            let (shanten, eff) = eff_fast(suits, &codes, forms);
-            Facts {
-                shanten,
-                eff,
-                uv: f64::from(unseen_sum(eff, &r.unseen)),
-                uw: np_sum34(eff, &r.wall),
-            }
-        })
-        .collect();
-    let sh: Vec<i8> = fs.iter().map(|f| f.shanten).collect();
-    let eff: Vec<u64> = fs.iter().map(|f| f.eff).collect();
-    let u0: Vec<u32> = fs.iter().map(|f| f.uv as u32).collect();
-    let imp = if r.slots_only {
-        (0..bases.len())
-            .map(|j| {
-                improving_one(
-                    suits, hand, bases[j], &kinds, sh[j], eff[j], u0[j], &r.unseen,
-                )
-            })
-            .collect()
-    } else {
-        improving_in(suits, hand, &kinds, &sh, &eff, &u0, &r.unseen)
-    };
+    let imp = b.improving(&fs, &r.unseen);
     for c in r.cands {
         match c.code {
             C_DISCARD => out.slot_discard |= 1 << c.tile,
@@ -183,28 +127,30 @@ fn discard_slots_in(suits: &mut Suits, r: &Root, out: &mut Features) {
         {
             continue; // the only copy of the five is the red one
         }
-        let Ok(j) = bases.binary_search(&k) else {
+        let j = b.kinds.partition_point(|&x| x < k);
+        let Some(f) = &fs[j] else {
             continue; // slots_only: not a candidate's kind
         };
-        let f = &fs[j];
         out.shanten_after[slot] = f.shanten;
         out.eff_after[slot] = f.eff;
         out.improve_after[slot] = imp[j];
-        out.ukeire_vis[slot] = f.uv;
-        out.ukeire_wall[slot] = f.uw;
+        out.ukeire_vis[slot] = f64::from(f.unseen);
+        out.ukeire_wall[slot] = np_sum34(f.eff, &r.wall);
         if f.shanten == 0 {
             out.waits_after[slot] = f.eff;
-            out.waits_yaku[slot] = ron_yaku(&ry, &hands[j], f.eff);
+            let mut h = *hand;
+            h[k] -= 1;
+            out.waits_yaku[slot] = ron_yaku(&ry, &h, f.eff);
             if f.eff & (r.river | 1 << k) != 0 {
                 out.furiten_after |= 1 << slot;
             }
         }
     }
     if let Some(d) = r.drawn {
-        let (codes, forms) = minus(d);
-        out.eff_now = eff_fast(suits, &codes, forms).1;
+        let j = b.kinds.partition_point(|&x| x < d);
+        out.eff_now = fs[j].unwrap_or_else(|| b.base(j, &r.unseen)).eff;
     }
-    out.shanten_now = HandShanten::new(hand, sets).shanten();
+    out.shanten_now = b.shanten();
 }
 
 pub(super) fn cand_rows(r: &Root, out: &mut Features) -> Result<(), &'static str> {

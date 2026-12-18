@@ -123,13 +123,17 @@ impl Forms {
         )
     }
 
+    /// The shanten of seven pairs and thirteen orphans.
+    #[inline]
+    pub(super) fn other(&self) -> i32 {
+        let (pairs, kinds, ok, op) = self.counts();
+        (6 - pairs + (7 - kinds).max(0)).min(13 - ok - i32::from(op))
+    }
+
     /// The shanten of a closed hand with standard distance `std`.
     #[inline]
     pub(super) fn shanten(&self, std: i32) -> i32 {
-        let (pairs, kinds, ok, op) = self.counts();
-        (std - 1)
-            .min(6 - pairs + (7 - kinds).max(0))
-            .min(13 - ok - i32::from(op))
+        self.other().min(std - 1)
     }
 
     /// The kinds whose draw lowers the seven-pairs or thirteen-orphans shanten below s.

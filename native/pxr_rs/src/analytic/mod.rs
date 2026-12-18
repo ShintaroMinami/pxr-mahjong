@@ -9,6 +9,7 @@ mod facts;
 pub(crate) mod hand_value;
 mod improving;
 mod simd;
+mod suits;
 #[cfg(test)]
 mod tests;
 

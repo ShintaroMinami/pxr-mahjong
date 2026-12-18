@@ -9,12 +9,12 @@ use super::tiles::Counts;
 use super::tiles::YAOCHU as ORPHANS;
 
 /// Distances of one suit: d[h][m] (h pairs, m sets), 15 = infeasible.
-pub(crate) type Dist = [[u8; 5]; 2];
+pub type Dist = [[u8; 5]; 2];
 
 const INF: u8 = 15;
 /// The sentinel of an infeasible sum in `conv` / `finish` (sums of two entries stay below 2 * BIG).
-pub(crate) const BIG: u8 = 60;
-pub(crate) const P5: [usize; 10] = [1, 5, 25, 125, 625, 3125, 15625, 78125, 390625, 1953125];
+pub const BIG: u8 = 60;
+pub const P5: [usize; 10] = [1, 5, 25, 125, 625, 3125, 15625, 78125, 390625, 1953125];
 
 struct Tables {
     num: Vec<u64>,   // 5^9 number-suit codes (sum <= 14), packed Dist
@@ -171,7 +171,7 @@ fn big(d: Dist) -> Dist {
 
 /// min-plus of two suits' distances (entries BIG-coded; the result clamped back to BIG).
 #[inline]
-pub(crate) fn conv(a: &Dist, b: &Dist) -> Dist {
+pub fn conv(a: &Dist, b: &Dist) -> Dist {
     let mut out = [[BIG; 5]; 2];
     for ha in 0..2 {
         for ma in 0..5 {
@@ -189,7 +189,7 @@ pub(crate) fn conv(a: &Dist, b: &Dist) -> Dist {
 
 /// Distance to `sets` sets and one pair of the suit distances `a` combined with the rest `r` (BIG-coded).
 #[inline]
-pub(crate) fn finish(a: &Dist, r: &Dist, sets: usize) -> u8 {
+pub fn finish(a: &Dist, r: &Dist, sets: usize) -> u8 {
     let mut best = 2 * BIG;
     for h in 0..2 {
         for m in 0..=sets {
@@ -199,7 +199,7 @@ pub(crate) fn finish(a: &Dist, r: &Dist, sets: usize) -> u8 {
     best
 }
 
-pub(crate) fn code(h: &Counts, g: usize) -> usize {
+pub fn code(h: &Counts, g: usize) -> usize {
     let (lo, n) = if g < 3 { (9 * g, 9) } else { (27, 7) };
     (0..n).map(|i| h[lo + i] as usize * P5[i]).sum()
 }
@@ -211,19 +211,19 @@ fn lookup(t: &Tables, g: usize, code: usize) -> Dist {
 /// The packed table entry of suit g with counts `code`: nibble 5h + m = the distance to (m sets, h pairs), 15
 /// infeasible.
 #[inline]
-pub(crate) fn suit_packed(g: usize, code: usize) -> u64 {
+pub fn suit_packed(g: usize, code: usize) -> u64 {
     let t = tables();
     if g < 3 { t.num[code] } else { t.honor[code] }
 }
 
 /// The distances (BIG-coded) of suit g (0..2 numbers, 3 honors) with counts `code` (base 5, at most 14 tiles).
 #[cfg(test)]
-pub(crate) fn suit_dist(g: usize, code: usize) -> Dist {
+pub fn suit_dist(g: usize, code: usize) -> Dist {
     lookup(tables(), g, code)
 }
 
 /// A hand's suit distances and the rest of the hand for each suit, for one-tile changes.
-pub(crate) struct HandShanten {
+pub struct HandShanten {
     hand: Counts,
     sets: usize,
     closed: bool, // no melds: seven pairs and thirteen orphans count
@@ -237,13 +237,13 @@ pub(crate) struct HandShanten {
 }
 
 #[inline]
-pub(crate) fn group(t: usize) -> (usize, usize) {
+pub fn group(t: usize) -> (usize, usize) {
     if t < 27 { (t / 9, t % 9) } else { (3, t - 27) }
 }
 
 impl HandShanten {
     /// The hand's state; `sets`: the sets the concealed hand must make (4 - melds).
-    pub(crate) fn new(hand: &Counts, sets: usize) -> Self {
+    pub fn new(hand: &Counts, sets: usize) -> Self {
         let t = tables();
         let codes: [usize; 4] = std::array::from_fn(|g| code(hand, g));
         let d: [Dist; 4] = std::array::from_fn(|g| lookup(t, g, codes[g]));
@@ -289,12 +289,12 @@ impl HandShanten {
         s as i8
     }
 
-    pub(crate) fn shanten(&self) -> i8 {
+    pub fn shanten(&self) -> i8 {
         self.shanten
     }
 
     /// The shanten with one copy of kind t added (the hand holds fewer than 4).
-    pub(crate) fn plus(&self, t: usize) -> i8 {
+    pub fn plus(&self, t: usize) -> i8 {
         let (g, i) = group(t);
         let d = lookup(tables(), g, self.codes[g] + P5[i]);
         let c = self.hand[t];
@@ -309,7 +309,7 @@ impl HandShanten {
     }
 
     /// The kinds among `probe` (bit t) whose draw lowers the shanten (held fewer than 4).
-    pub(crate) fn lowering_draws(&self, probe: u64) -> u64 {
+    pub fn lowering_draws(&self, probe: u64) -> u64 {
         let mut out = 0u64;
         let mut left = probe;
         while left != 0 {
@@ -325,12 +325,12 @@ impl HandShanten {
 
 /// The shanten of a concealed hand that must make `sets` sets and a pair.
 #[cfg(test)]
-pub(crate) fn shanten(hand: &Counts, sets: usize) -> i8 {
+pub fn shanten(hand: &Counts, sets: usize) -> i8 {
     HandShanten::new(hand, sets).shanten()
 }
 
 /// riichienv's shanten of a concealed hand, taking `sets` from the hand's size (tiles / 3).
-pub(crate) use yamawake::riichienv_core::shanten::HandShanten as RvShanten;
+pub use yamawake::riichienv_core::shanten::HandShanten as RvShanten;
 
 #[cfg(test)]
 mod tests {
