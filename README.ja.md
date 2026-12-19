@@ -55,9 +55,9 @@ for seed in range(20):                                         # 20 hanchan; see
 - `act(obs)` は `obs.legal_actions()` の 1 つを返します。`act_mjai(obs)` は同じ手を mjai の形で返します。
 - pxr のプレイヤーは 1 卓に 1 つ使い、受け持つ席の判断をすべて順に渡してください。
 
-## 重みと設定
+## モデルと設定
 
-`pxr.load()` は公開している重みを読み込みます。初回は読み込む前に `~/.cache/pxr-mahjong/models` へダウンロードします。別の重みを使うときは、登録名か `.pt` ファイルのパスを `pxr.load("<weights>")` のように渡します。登録名は `pxr.models()` で一覧できます。下の設定は `pxr.load(device="cpu")` のようにキーワード引数で渡します。
+`pxr.load()` は公開しているモデルウェイトを読み込みます。初回は読み込む前に `~/.cache/pxr-mahjong/models` へダウンロードします。別のモデルウェイトを使うときは、登録名か `.pt` ファイルのパスを `pxr.load("<weights>")` のように渡します。登録名は `pxr.models()` で一覧できます。下の設定は `pxr.load(device="cpu")` のようにキーワード引数で渡します。
 
 | 設定 | 意味 |
 |---|---|
@@ -76,7 +76,7 @@ yamawake-arena --mode 2v2 --players pxr rulebot --walls 10 --wall-seed 7
 
 ## ライセンス
 
-コードは [MIT License](LICENSE)、モデルの重みは [CC BY-NC 4.0](LICENSE-WEIGHTS) です。
+コードは [MIT License](LICENSE)、モデルウェイトは [CC BY-NC 4.0](LICENSE-WEIGHTS) です。
 
 ## 謝辞
 
