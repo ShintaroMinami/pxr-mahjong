@@ -15,7 +15,7 @@ if TYPE_CHECKING:
     from pxr_mahjong.play.player import PxrPlayer
 
 
-def load(weights: str | Path | None = None, *, device: str | None = None, sample: bool | None = None,
+def load(weights: str | Path | None = None, *, device: str | None = None, sample: str | None = None,
          seed: int | None = None, threads: int | None = None) -> PxrPlayer:
     """A player of a policy's weights: on a CUDA GPU on the CUDA kernels where they can be used, else on plain PyTorch
     (float16 on CUDA, float32 on MPS and the CPU).
@@ -27,7 +27,8 @@ def load(weights: str | Path | None = None, *, device: str | None = None, sample
         weights: A registered model's name (`models()`; the published weights are downloaded into the cache the first
             time) or a checkpoint's path (None: the published weights, the catalogue's "default").
         device: The torch device ("cuda", "mps", "cpu"; default: a CUDA GPU, else MPS, else the CPU with a warning).
-        sample: Sample each action by the policy's probabilities instead of playing the likeliest one.
+        sample: How each action is chosen: "deterministic" (the likeliest one) or "stochastic" (drawn by the
+            policy's probabilities).
         seed: The sampling's seed (default 0).
         threads: On the CPU, torch's threads (default: chosen for each batch by its size and the CPUs available).
 

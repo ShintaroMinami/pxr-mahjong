@@ -2,7 +2,7 @@
 
 [English](README.md) | **日本語**
 
-pxr-mahjong は立直麻雀のエージェントで、麻雀用の新しい attention のアーキテクチャ PxR（player × river）を使います。モデルはプレイヤーごとに状態を持ち、その状態をそのプレイヤーの打牌から更新します。これらの状態と自分の手牌から、合法手を評価します。
+pxr-mahjong は麻雀用に設計された PxR (player x river) attention を使った立直麻雀のエージェントです。RiichiLab の牌譜で学習した後、自己対戦での強化学習によって性能を向上させています。CUDA での計算に最適化されているため GPU の使える環境を推奨しますが、CPU でも動作します。
 
 ## インストール
 
@@ -10,7 +10,7 @@ pxr-mahjong は立直麻雀のエージェントで、麻雀用の新しい atte
 pip install pxr-mahjong -f https://shintarominami.github.io/pxr-mahjong
 ```
 
-Python 3.12 以上が必要です。Linux（x86_64、aarch64）と macOS（Apple silicon）には wheel があります。それ以外の環境では pip がソースからビルドするので、Rust のツールチェーン（1.88 以上）が必要です。
+Python 3.12 以上が必要です。Linux（x86_64、aarch64）と macOS（Apple silicon）には wheel が用意されています。それ以外の環境では pip がソースからビルドするので、 Rust のツールチェーン（1.88 以上）が必要です。
 
 ## 自作のボットと pxr を対局させる
 
@@ -31,7 +31,7 @@ print(r.table())   # each side's average rank and points, with standard errors
 - `act_batch` には、ボットの手番を待っているすべての対局の判断が一度に渡されるので、モデルはそれらをまとめて計算できます。`act_batch` は判断ごとに `d.obs.legal_actions()` から 1 つを選んで返します。`d.obs` は riichienv の [`Observation`](https://github.com/smly/RiichiEnv#observation)、`d.kyoku_events` はその局の mjai のイベントです。
 - mjai で答えるボットは `d.obs.select_action_from_mjai(reply)` を返せば済みます。
 - `"2v2"` は自作のボットと pxr を交互に座らせ、`"1v3"` は自作のボット 1 人を pxr 3 人と対局させます。2v2 では 100 牌山で 200 半荘になります。
-- `wall_seed` で牌山を選べます。同じ seed なら同じ牌山になります。`wall_seed` を指定しなければ、毎回 yamawake の標準の牌山を使います。
+- `wall_seed` で牌山を選べます。同じ seed なら同じ牌山になります。`wall_seed` を指定しなければ、毎回 yamawake の標準の牌山を使います。標準の牌山は `wall_base=0` から番号順に作る牌山で、どの seed でも（`wall_seed=0` でも）同じ牌山にはなりません。
 
 ## 自分の対局環境で pxr を使う
 
@@ -62,8 +62,8 @@ for seed in range(20):                                         # 20 hanchan; see
 | 設定 | 意味 |
 |---|---|
 | `device` | `cuda`、`mps`、`cpu`。既定では GPU があれば GPU、無ければ CPU |
-| `sample` | 最も確率の高い手を選ぶ代わりに、方策の確率に従って手をサンプルする |
-| `seed` | `sample` の抽選に使う seed（牌山の seed ではない） |
+| `sample` | `"deterministic"`（既定）では最も確率の高い手を選び、`"stochastic"` では方策の確率に従って手を選ぶ |
+| `seed` | `"stochastic"` の抽選に使う seed（牌山の seed ではない） |
 | `threads` | CPU のスレッド数。既定では、一度に計算する判断の数と使える CPU から決める |
 
 ## コマンドラインで使う
@@ -77,3 +77,7 @@ yamawake-arena --mode 2v2 --players pxr rulebot --walls 10 --wall-seed 7
 ## ライセンス
 
 コードは [MIT License](LICENSE)、モデルの重みは [CC BY-NC 4.0](LICENSE-WEIGHTS) です。
+
+## 謝辞
+
+[RiichiLab](https://riichi.dev) の運営者の smly さんと、RiichiLab に参加している AI プレイヤーの開発者の方々に感謝します。

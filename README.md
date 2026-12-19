@@ -2,9 +2,9 @@
 
 **English** | [日本語](README.ja.md)
 
-pxr-mahjong is a riichi mahjong agent built on PxR (player × river), a new attention architecture for mahjong.
-The model keeps a state for each player, updated from that player's discards, and scores the legal actions from
-these states and its hand.
+pxr-mahjong is a riichi mahjong agent built on PxR (player × river), an attention architecture designed for
+mahjong. It was trained on game logs from RiichiLab and then improved with self-play reinforcement learning. It is
+optimized for computation with CUDA, so a GPU is recommended, but it also runs on a CPU.
 
 ## Install
 
@@ -39,7 +39,7 @@ print(r.table())   # each side's average rank and points, with standard errors
 - `"2v2"` seats your bot and pxr alternately; `"1v3"` puts your bot against three pxr. In 2v2, 100 walls make 200
   hanchan.
 - `wall_seed` picks the walls: the same seed gives the same walls. Without it, every run plays yamawake's standard
-  walls.
+  walls, numbered from `wall_base=0`; no seed gives these walls (not even `wall_seed=0`).
 
 ## Use pxr in your own game environment
 
@@ -73,8 +73,8 @@ settings below are keyword arguments, as in `pxr.load(device="cpu")`.
 | Setting | Meaning |
 |---|---|
 | `device` | `cuda`, `mps` or `cpu`. Default: a GPU if there is one, else the CPU |
-| `sample` | sample each action by the policy's probabilities instead of playing the likeliest one |
-| `seed` | the seed of `sample`'s draws (not of the walls) |
+| `sample` | `"deterministic"` (default): play the likeliest action; `"stochastic"`: draw each action by the policy's probabilities |
+| `seed` | the seed of the `"stochastic"` draws (not of the walls) |
 | `threads` | CPU threads (default: chosen from the number of decisions at hand and the CPUs available) |
 
 ## From the command line
@@ -89,3 +89,8 @@ yamawake-arena --mode 2v2 --players pxr rulebot --walls 10 --wall-seed 7
 
 The code is licensed under the [MIT License](LICENSE).
 The model weights are licensed under [CC BY-NC 4.0](LICENSE-WEIGHTS).
+
+## Acknowledgments
+
+Thanks to smly, the operator of [RiichiLab](https://riichi.dev), and to the developers of the AI players
+taking part in it.

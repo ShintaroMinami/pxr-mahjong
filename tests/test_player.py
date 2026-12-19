@@ -88,12 +88,12 @@ def test_the_runner_grows_with_the_games(tmp_path, monkeypatch) -> None:
         stream_match([p] * 4, walls=3, wall_base=0, split_wall=False, rotate=False, flight=3, group=1, game_mode=0)
         return p.moves
 
-    want = play(Grow("a", ckpt=ckpt, sample=True, seed=1))
+    want = play(Grow("a", ckpt=ckpt, sample="stochastic", seed=1))
     monkeypatch.setattr(P, "SLOTS", 3)
-    grown = Grow("b", ckpt=ckpt, sample=True, seed=1)
+    grown = Grow("b", ckpt=ckpt, sample="stochastic", seed=1)
     grown.calls = 30                                                      # no growth: three slots, three games
     assert play(grown) == want and grown.run.f.slots == 3
-    grown = Grow("c", ckpt=ckpt, sample=True, seed=1)
+    grown = Grow("c", ckpt=ckpt, sample="stochastic", seed=1)
     assert play(grown) == want and grown.calls > 20 and grown.run.f.slots == 12
 
 
@@ -134,7 +134,8 @@ def test_published_weights_by_default(tmp_path, monkeypatch) -> None:
     from pxr_mahjong import paths
     from pxr_mahjong.play.spec import parse
     assert paths.default_model() in paths.models()
-    assert parse("pxr") == (None, {}) and parse("pxr:sample=1:seed=2") == (None, {"sample": True, "seed": 2})
+    assert parse("pxr") == (None, {})
+    assert parse("pxr:sample=stochastic:seed=2") == (None, {"sample": "stochastic", "seed": 2})
     assert parse("pxr:w.pt:seed=2") == ("w.pt", {"seed": 2})
     ckpt = _tiny(tmp_path)
     monkeypatch.setattr(paths, "default_model", lambda: ckpt)
@@ -150,15 +151,16 @@ def test_load_settings(tmp_path, monkeypatch) -> None:
     ckpt = _tiny(tmp_path)
     for var in ("PXR_DEVICE", "PXR_THREADS"):
         monkeypatch.delenv(var, raising=False)
-    monkeypatch.setenv("PXR_SAMPLE", "1")
+    monkeypatch.setenv("PXR_SAMPLE", "stochastic")
     monkeypatch.setenv("PXR_SEED", "5")
     _no_gpu(monkeypatch)
     with pytest.warns(UserWarning, match="no GPU"):
         p = pxr.load(ckpt)
     assert isinstance(p, PxrPlayer) and p.name == "tiny" and p.device == "cpu" and p.run.f.dt == torch.float32
-    assert p.sample and p.gen.initial_seed() == 5 and p.run.kernels is None and p.describe()["dtype"] == "float32"
-    p = pxr.load(ckpt, device="cpu", sample=False, seed=7)
-    assert not p.sample and p.gen.initial_seed() == 7
+    assert p.sample == "stochastic" and p.gen.initial_seed() == 5
+    assert p.run.kernels is None and p.describe()["dtype"] == "float32"
+    p = pxr.load(ckpt, device="cpu", sample="deterministic", seed=7)
+    assert p.sample == "deterministic" and p.gen.initial_seed() == 7
 
 
 def test_yamawake_player_spec(tmp_path, monkeypatch) -> None:
@@ -167,10 +169,10 @@ def test_yamawake_player_spec(tmp_path, monkeypatch) -> None:
     import yamawake
     monkeypatch.delenv("PXR_SAMPLE", raising=False)
     ckpt = _tiny(tmp_path)
-    spec = f"pxr:{ckpt}:sample=1:seed=3"
+    spec = f"pxr:{ckpt}:sample=stochastic:seed=3"
     p = yamawake.build_agent(spec, device="cpu", seed=9, call="0")
     assert isinstance(p, PxrPlayer) and p.lane == "observation" and p.name == spec
-    assert p.device == "cpu" and p.sample and p.gen.initial_seed() == 3
+    assert p.device == "cpu" and p.sample == "stochastic" and p.gen.initial_seed() == 3
     with pytest.raises(ValueError, match="KEY=VALUE"):
         yamawake.build_agent(f"pxr:{ckpt}:temperature=2")
 
@@ -180,10 +182,10 @@ def test_match_reads_pxr_specs_as_yamawake(tmp_path, monkeypatch) -> None:
     from pxr_mahjong.arena.match import build_agent, default_label
     monkeypatch.delenv("PXR_SAMPLE", raising=False)
     ckpt = _tiny(tmp_path)
-    spec = f"pxr:{ckpt}:sample=1:seed=4:device=cpu"
+    spec = f"pxr:{ckpt}:sample=stochastic:seed=4:device=cpu"
     assert default_label(spec) == Path(ckpt).name and default_label("suzume:call=0") == "suzume"
     p = build_agent(spec, "A")
-    assert isinstance(p, PxrPlayer) and p.name == "A" and p.sample and p.gen.initial_seed() == 4
+    assert isinstance(p, PxrPlayer) and p.name == "A" and p.sample == "stochastic" and p.gen.initial_seed() == 4
 
 
 def test_act_mjai_in_riichienv(tmp_path, monkeypatch) -> None:

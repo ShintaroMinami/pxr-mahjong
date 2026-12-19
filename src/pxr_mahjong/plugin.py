@@ -1,7 +1,7 @@
 """pxr as a yamawake player: the spec `pxr[:<weights>][:KEY=VALUE...]`, registered through yamawake's entry point group
 `yamawake.agents` (pyproject.toml), so any yamawake match can seat it once pxr-mahjong is installed.
 
-    yamawake.build_agent("pxr:<weights>:device=cuda:sample=1")      # a PxrPlayer, as pxr_mahjong.load builds it
+    yamawake.build_agent("pxr:<weights>:device=cuda:sample=stochastic")   # a PxrPlayer, as pxr_mahjong.load builds it
 
 KEY is one of play.spec.OPTIONS (load's settings); the caller's options (yamawake's `--opt`, `build_agent(spec,
 device=...)`) apply too, the spec's own pairs winning, and the caller's options of other names are left to the others.

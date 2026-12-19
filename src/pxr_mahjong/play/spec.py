@@ -1,25 +1,15 @@
 """The player spec `pxr[:<weights>][:KEY=VALUE...]`, as yamawake seats pxr (plugin) and arena.match reads it.
 
-    parse("pxr:<weights>:device=cuda:sample=1")      # -> ("<weights>", {"device": "cuda", "sample": True})
-    parse("pxr:sample=1")                            # -> (None, {"sample": True}): the published weights
+    parse("pxr:<weights>:device=cuda:sample=stochastic")
+    # -> ("<weights>", {"device": "cuda", "sample": "stochastic"})
+    parse("pxr:sample=stochastic")      # -> (None, {"sample": "stochastic"}): the published weights
 """
 from __future__ import annotations
 
 from typing import Any
 
 
-def _flag(v: Any) -> bool:
-    if isinstance(v, bool):
-        return v
-    s = str(v).strip().lower()
-    if s in ("1", "true", "yes", "on"):
-        return True
-    if s in ("0", "false", "no", "off"):
-        return False
-    raise ValueError(f"not a boolean: {v!r}")
-
-
-OPTIONS = {"device": str, "sample": _flag, "seed": int, "threads": int}
+OPTIONS = {"device": str, "sample": str, "seed": int, "threads": int}
 
 
 def parse(spec: str, **options: Any) -> tuple[str | None, dict]:

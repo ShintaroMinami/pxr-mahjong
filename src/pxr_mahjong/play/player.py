@@ -29,8 +29,7 @@ SLOTS = 256                 # games held at first (the runner's carried states; 
 ROWS = 512                  # decisions per batch (more go into the next batch of the same call)
 
 
-def _env_flag(value: bool | None, var: str) -> bool:
-    return os.environ.get(var, "0") == "1" if value is None else bool(value)
+SAMPLES = ("deterministic", "stochastic")                 # the likeliest action, or one drawn by the probabilities
 
 
 def default_device() -> str:
@@ -58,7 +57,8 @@ class PxrPlayer:
         name: The player's name in the logs.
         ckpt: A registered model's name or a checkpoint's path (None: PXR_CKPT).
         device: The torch device (None: PXR_DEVICE, else `default_device()`: a CUDA GPU, else MPS, else the CPU).
-        sample: Sample the actions by the policy's probabilities instead of the likeliest one (None: PXR_SAMPLE=1).
+        sample: How the actions are chosen: "deterministic" (the likeliest one) or "stochastic" (drawn by the
+            policy's probabilities) (None: PXR_SAMPLE, else "deterministic").
         seed: The sampling's seed (None: PXR_SEED, else 0).
         threads: On the CPU, torch's threads for the policy (0: by each batch's size, model.runner.Runner's), and the
             threads that write the batch (0: one on the CPU, else up to 16) (None: PXR_THREADS, else 0).
@@ -67,7 +67,7 @@ class PxrPlayer:
     lane = "observation"
 
     def __init__(self, name: str = "pxr", ckpt: str | Path | None = None, *, device: str | None = None,
-                 sample: bool | None = None, seed: int | None = None, threads: int | None = None) -> None:
+                 sample: str | None = None, seed: int | None = None, threads: int | None = None) -> None:
         import torch
 
         from pxr_mahjong.accel.pinned import pinned
@@ -79,7 +79,9 @@ class PxrPlayer:
         self.device = device or os.environ.get("PXR_DEVICE") or default_device()
         self.path = checkpoint(self.ckpt)
         self.step = int(torch.load(self.path, map_location="cpu", weights_only=False, mmap=True).get("step", -1))
-        self.sample = _env_flag(sample, "PXR_SAMPLE")
+        self.sample = sample or os.environ.get("PXR_SAMPLE") or "deterministic"
+        if self.sample not in SAMPLES:
+            raise ValueError(f"sample={self.sample!r}: one of {SAMPLES}")
         self.gen = torch.Generator().manual_seed(int(os.environ.get("PXR_SEED", "0")) if seed is None else seed)
         self.threads = int(os.environ.get("PXR_THREADS", "0")) if threads is None else threads
         self.run = self._runner(SLOTS)
@@ -162,7 +164,7 @@ class PxrPlayer:
         from pxr_mahjong.play.engine import batch_tensors
         x = batch_tensors(self.buf, n)
         lg = self.run(self.run.stage(x, self.mirror))
-        if not self.sample:
+        if self.sample == "deterministic":
             return lg.argmax(1).cpu().numpy()
         p = torch.softmax(lg.float().cpu().masked_fill(~x["legal"].bool(), float("-inf")), -1)
         return torch.multinomial(p, 1, generator=self.gen)[:, 0].numpy()
