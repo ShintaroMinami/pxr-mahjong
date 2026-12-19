@@ -2,7 +2,7 @@
 
 **English** | [日本語](README.ja.md)
 
-pxr-mahjong is a riichi mahjong agent based on PxR (player × river) attention.
+pxr-mahjong is a riichi mahjong agent built on PxR (player × river), a new attention architecture for mahjong.
 The model keeps a state for each player, updated from that player's discards, and scores the legal actions from
 these states and its hand.
 
