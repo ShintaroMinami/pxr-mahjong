@@ -1,7 +1,7 @@
 # Build wheels (Linux x86_64/aarch64, macOS arm64; CPython 3.12-3.13), test them, and attach them to the GitHub
-# release on v* tags, with yamawake's wheels and sdist, so that pip needs that one release page and no Rust toolchain. The Python versions are requires-python's (3.12+)
-# up to yamawake's wheels (3.13); the platforms are yamawake's and riichienv's (no macOS x86_64).
-# Runs only in the public repository.
+# release on v* tags with yamawake's wheels and sdist (pages.yml lists them for pip), so that no Rust toolchain is
+# needed. The Python versions are requires-python's (3.12+) up to yamawake's wheels (3.13); the platforms are
+# yamawake's and riichienv's (no macOS x86_64). Runs only in the public repository.
 name: wheels
 
 on:
@@ -121,7 +121,7 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - name: yamawake's wheels and sdist, so that one --find-links page has both packages
+      - name: yamawake's wheels and sdist, so that the release has both packages
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release download "$YAMAWAKE" -R ShintaroMinami/yamawake-mahjong-arena -D dist

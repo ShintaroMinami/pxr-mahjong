@@ -1,0 +1,58 @@
+# The page pip reads (README: pip install pxr-mahjong -f https://shintarominami.github.io/pxr-mahjong): links to the
+# files of every release, yamawake's included (wheels.yml puts them in each release). It is rebuilt after each
+# successful wheels run (a v* tag's makes a release) and on demand, on the default branch as the github-pages
+# environment allows; with no release yet it deploys nothing. Pages' source must be "GitHub Actions" (Settings >
+# Pages). Runs only in the public repository.
+name: pages
+
+on:
+  workflow_run:
+    workflows: [wheels]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  pages:
+    if: >-
+      github.repository == 'ShintaroMinami/pxr-mahjong' &&
+      (github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: The links page
+        id: links
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tags=$(gh release list -R "$GITHUB_REPOSITORY" --limit 1000 --json tagName --jq '.[].tagName')
+          echo "releases=$(echo "$tags" | grep -c . || true)" >> "$GITHUB_OUTPUT"
+          mkdir site
+          {
+            echo '<!DOCTYPE html><html><head><title>pxr-mahjong</title></head><body>'
+            for tag in $tags; do
+              gh release view "$tag" -R "$GITHUB_REPOSITORY" --json assets \
+                --jq '.assets[] | "<a href=\"\(.url)\">\(.name)</a><br>"'
+            done
+            echo '</body></html>'
+          } > site/index.html
+          cat site/index.html
+      - if: steps.links.outputs.releases != '0'
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: site
+      - if: steps.links.outputs.releases != '0'
+        id: deployment
+        uses: actions/deploy-pages@v4
