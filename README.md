@@ -6,6 +6,12 @@ pxr-mahjong is a riichi mahjong agent built on PxR (player × river), an attenti
 mahjong. It was trained on game logs from RiichiLab and then improved with self-play reinforcement learning. It is
 optimized for computation with CUDA, so a GPU is recommended, but it also runs on a CPU.
 
+The model was trained under these rules:
+
+| Base rules | Players | Game | Red fives |
+|---|---|---|---|
+| Tenhou's | 4 | hanchan | yes |
+
 ## Install
 
 ```sh
