@@ -68,7 +68,7 @@ print(r.table())   # each side's average rank and points, with standard errors
 | 設定 | 意味 |
 |---|---|
 | `device` | `cuda`、`mps`、`cpu`。既定では GPU があれば GPU、無ければ CPU |
-| `sample` | `"deterministic"`（既定）では最も確率の高い手を選び、`"stochastic"` では方策の確率に従って手を選ぶ |
+| `sample` | `"deterministic"`（既定）では確率の最も高い手を選び、`"stochastic"` では方策の確率に従って手を選ぶ |
 | `seed` | `"stochastic"` の抽選に使う seed（牌山の seed ではない） |
 | `threads` | CPU のスレッド数。既定では、一度に計算する判断の数と使える CPU から決める |
 

@@ -34,7 +34,7 @@ from pxr_mahjong.play.engine import Buffers, Counts, Engine, batch_tensors, room
 
 
 class Policies:
-    """Runners of this process, agent i playing by runs[i], each its likeliest action."""
+    """Runners of this process, agent i playing by runs[i], each its action with the highest probability."""
 
     def __init__(self, runs: Sequence[Runner]) -> None:
         self.runs = list(runs)
@@ -51,8 +51,9 @@ class Policies:
 
     @torch.no_grad()
     def launch(self, staged: dict, who: Tensor | None, out: Tensor, keep: list | None = None) -> None:
-        """Queue the likeliest actions of the batch's rows into `out` (page-locked int32); who: each row's agent (with
-        more than one runner; each gives the logits of its own rows only); keep: a list to append the logits to."""
+        """Queue the highest-probability actions of the batch's rows into `out` (page-locked int32); who: each row's
+        agent (with more than one runner; each gives the logits of its own rows only); keep: a list to append the
+        logits to."""
         each, best = [], []
         for i, run in enumerate(self.runs):
             lg = run(staged) if len(self.runs) == 1 else run(staged, (who == i).nonzero()[:, 0])

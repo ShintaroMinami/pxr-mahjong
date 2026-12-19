@@ -30,9 +30,9 @@ EVEN = {"rank": 2.5}                                    # a side's mean when bot
 def play(a: str, b: str, games: list, flight: int = 2000, engines: int = 3, threads: int = 3,
          int8: bool = False, inductor: bool = False) -> np.ndarray:
     """The final scores (games, 4) of a match plan's games between the policies a (agent 0) and b, each playing its
-    likeliest action; flight: games at a time per engine; int8: A's products on INT8 (to measure what that costs);
-    inductor: the runners' code between the kernels through torch.compile (model.runner.Runner: faster play, but
-    minutes of compiling at the first start)."""
+    action with the highest probability; flight: games at a time per engine; int8: A's products on INT8 (to measure
+    what that costs); inductor: the runners' code between the kernels through torch.compile (model.runner.Runner:
+    faster play, but minutes of compiling at the first start)."""
     flight, rows = flight_for(len(games), flight, engines)
     pol = Policies([load_runner(ref, flight * engines, rows, int8=q, fallback=True, inductor=inductor)
                     for ref, q in ((a, int8), (b, False))])

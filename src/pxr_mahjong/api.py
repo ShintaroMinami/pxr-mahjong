@@ -27,8 +27,8 @@ def load(weights: str | Path | None = None, *, device: str | None = None, sample
         weights: A registered model's name (`models()`; the published weights are downloaded into the cache the first
             time) or a checkpoint's path (None: the published weights, the catalogue's "default").
         device: The torch device ("cuda", "mps", "cpu"; default: a CUDA GPU, else MPS, else the CPU with a warning).
-        sample: How each action is chosen: "deterministic" (the likeliest one) or "stochastic" (drawn by the
-            policy's probabilities).
+        sample: How each action is chosen: "deterministic" (the one with the highest probability) or "stochastic"
+            (drawn by the policy's probabilities).
         seed: The sampling's seed (default 0).
         threads: On the CPU, torch's threads (default: chosen for each batch by its size and the CPUs available).
 
@@ -48,8 +48,8 @@ def duel(a: str | Path, b: str | Path, *, walls: int, wall_seed: int | None = No
          points: Sequence[str] | str = ("pt", "rl"),
          flight: int = 2000, engines: int = 3, threads: int = 3, compile: bool = False) -> dict:
     """A 2v2 between the policies a and b on yamawake's split walls, each wall played from both seatings, each policy
-    playing its likeliest actions (`python -m pxr_mahjong.arena.duel`): on the GPU's CUDA kernels where they can be
-    used, else on plain PyTorch (with a warning).
+    playing its actions with the highest probability (`python -m pxr_mahjong.arena.duel`): on the GPU's CUDA
+    kernels where they can be used, else on plain PyTorch (with a warning).
 
     Args:
         a: The policy A: a registered model's name or a checkpoint's path.

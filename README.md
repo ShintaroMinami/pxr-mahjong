@@ -80,7 +80,7 @@ settings below are keyword arguments, as in `pxr.load(device="cpu")`.
 | Setting | Meaning |
 |---|---|
 | `device` | `cuda`, `mps` or `cpu`. Default: a GPU if there is one, else the CPU |
-| `sample` | `"deterministic"` (default): play the likeliest action; `"stochastic"`: draw each action by the policy's probabilities |
+| `sample` | `"deterministic"` (default): play the action with the highest probability; `"stochastic"`: draw each action by the policy's probabilities |
 | `seed` | the seed of the `"stochastic"` draws (not of the walls) |
 | `threads` | CPU threads (default: chosen from the number of decisions at hand and the CPUs available) |
 

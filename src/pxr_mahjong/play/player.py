@@ -1,8 +1,8 @@
 """The policy as an observation-lane player: each decision's masked mjai events and legal actions go through play.seats
 into the policy's batch, which model.runner's Runner runs as arena.duel does (on a CUDA GPU on the hand-written kernels
-and CUDA graphs, else on plain PyTorch on the player's device), and the likeliest legal action comes back, or one
-sampled by the policy's probabilities.  Settings by argument, else PXR_CKPT, PXR_DEVICE, PXR_SAMPLE, PXR_SEED and
-PXR_THREADS.
+and CUDA graphs, else on plain PyTorch on the player's device), and the legal action with the highest probability comes
+back, or one sampled by the policy's probabilities.  Settings by argument, else PXR_CKPT, PXR_DEVICE, PXR_SAMPLE,
+PXR_SEED and PXR_THREADS.
 
     p = PxrPlayer("pxr", "<weights>")
     actions = p.act_batch(decisions)        # yamawake's Decisions of any games: one legal action each
@@ -29,7 +29,7 @@ SLOTS = 256                 # games held at first (the runner's carried states; 
 ROWS = 512                  # decisions per batch (more go into the next batch of the same call)
 
 
-SAMPLES = ("deterministic", "stochastic")                 # the likeliest action, or one drawn by the probabilities
+SAMPLES = ("deterministic", "stochastic")                 # the highest-probability action, or a drawn one
 
 
 def default_device() -> str:
@@ -57,8 +57,8 @@ class PxrPlayer:
         name: The player's name in the logs.
         ckpt: A registered model's name or a checkpoint's path (None: PXR_CKPT).
         device: The torch device (None: PXR_DEVICE, else `default_device()`: a CUDA GPU, else MPS, else the CPU).
-        sample: How the actions are chosen: "deterministic" (the likeliest one) or "stochastic" (drawn by the
-            policy's probabilities) (None: PXR_SAMPLE, else "deterministic").
+        sample: How the actions are chosen: "deterministic" (the one with the highest probability) or
+            "stochastic" (drawn by the policy's probabilities) (None: PXR_SAMPLE, else "deterministic").
         seed: The sampling's seed (None: PXR_SEED, else 0).
         threads: On the CPU, torch's threads for the policy (0: by each batch's size, model.runner.Runner's), and the
             threads that write the batch (0: one on the CPU, else up to 16) (None: PXR_THREADS, else 0).
@@ -158,7 +158,8 @@ class PxrPlayer:
         return [a[k] for a, k in zip(acts, picks)]
 
     def _choose(self, n: Counts) -> np.ndarray:
-        """The batch's action indices: the likeliest legal action of each row, or one sampled by the probabilities."""
+        """The batch's action indices: each row's legal action with the highest probability, or one sampled by the
+        probabilities."""
         import torch
 
         from pxr_mahjong.play.engine import batch_tensors
