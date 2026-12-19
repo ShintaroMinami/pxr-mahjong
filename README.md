@@ -1,9 +1,10 @@
 # pxr-mahjong
 
+**English** | [日本語](README.ja.md)
+
 pxr-mahjong is a riichi mahjong agent based on PxR (player × river) attention.
-The model maintains a separate state for each player and updates it by attending to
-past discards from that player's perspective. The policy uses these states and the
-agent's hand to score legal actions.
+The model keeps a state for each player, updated from that player's discards, and scores the legal actions from
+these states and its hand.
 
 ## Install
 
@@ -25,7 +26,7 @@ from yamawake import lineup, run_match
 
 class MyBot:
     def act_batch(self, decisions):
-        return [d.obs.legal_actions()[0] for d in decisions]   # your choice: one legal action per decision
+        return [d.obs.legal_actions()[0] for d in decisions]   # pick one legal action per decision
 
 r = run_match(lineup(MyBot(), pxr.load(), "2v2"), walls=100)
 print(r.table())   # each side's average rank and points, with standard errors
@@ -35,12 +36,13 @@ print(r.table())   # each side's average rank and points, with standard errors
   action from `d.obs.legal_actions()` for each. `d.obs` is a riichienv
   [`Observation`](https://github.com/smly/RiichiEnv#observation); `d.kyoku_events` holds the kyoku's mjai events.
 - A bot that answers in mjai can return `d.obs.select_action_from_mjai(reply)`.
-- `"2v2"` seats your bot and pxr alternately; `"1v3"` puts your bot against three pxr. 100 walls make 200 hanchan in
-  2v2, on the same walls in every run.
+- `"2v2"` seats your bot and pxr alternately; `"1v3"` puts your bot against three pxr. In 2v2, 100 walls make 200
+  hanchan; every run uses the same walls.
 
 ## Use pxr in your own game environment
 
-pxr also plays from riichienv `Observation`s, for example in a [RiichiEnv](https://github.com/smly/RiichiEnv) loop:
+You can also call pxr on riichienv `Observation`s, for example in a [RiichiEnv](https://github.com/smly/RiichiEnv)
+loop:
 
 ```python
 from riichienv import GameRule, RiichiEnv
@@ -81,15 +83,15 @@ yamawake-arena --mode 2v2 --players pxr rulebot --walls 10
 
 ## pxr against pxr on a GPU
 
-`duel` plays two policies against each other in 2v2 on batched engines and the GPU, and returns A's mean rank and
-points with their standard errors:
+`duel` plays two policies against each other in 2v2, playing many games at once on the GPU, and returns A's mean
+rank and points with their standard errors:
 
 ```python
 pxr.duel("<weights>", "<other weights>", walls=1000)
 ```
 
-It needs Linux, an NVIDIA GPU of the Ampere generation or newer, and a CUDA toolkit (`nvcc`; 12.x, 12.8 or later for
-RTX 50 GPUs). The first run builds its CUDA kernels (about 40 s); without them it falls back to plain PyTorch.
+Its CUDA kernels need Linux, an NVIDIA GPU of the Ampere generation or newer, and a CUDA toolkit (`nvcc`; 12.x, 12.8
+or later for RTX 50 GPUs); the first run builds them (about 40 s). Without them it runs on plain PyTorch.
 
 ## Development
 
