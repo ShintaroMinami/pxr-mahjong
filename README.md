@@ -9,12 +9,11 @@ agent's hand to score legal actions.
 
 ```sh
 pip install "pxr-mahjong==0.1.0" \
-    --find-links https://github.com/ShintaroMinami/pxr-mahjong/releases/expanded_assets/v0.1.0 \
-    --find-links https://github.com/ShintaroMinami/yamawake-mahjong-arena/releases/expanded_assets/v0.21.1
+    --find-links https://github.com/ShintaroMinami/pxr-mahjong/releases/expanded_assets/v0.1.0
 ```
 
-You need Python 3.12 or later. The two links are the GitHub Releases pages of pxr-mahjong and of its game engine,
-[yamawake](https://github.com/ShintaroMinami/yamawake-mahjong-arena); neither package is on PyPI. They carry wheels
+You need Python 3.12 or later. The link is the GitHub Releases page of pxr-mahjong, which also carries its game
+engine, [yamawake](https://github.com/ShintaroMinami/yamawake-mahjong-arena); neither package is on PyPI. It has wheels
 for Linux (x86_64, aarch64) and macOS (Apple silicon) with Python 3.12 and 3.13. Elsewhere, pip builds the packages
 from source, which needs a Rust toolchain (1.88 or later).
 

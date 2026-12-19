@@ -1,5 +1,5 @@
 # Build wheels (Linux x86_64/aarch64, macOS arm64; CPython 3.12-3.13), test them, and attach them to the GitHub
-# release on v* tags, so that installing needs no Rust toolchain. The Python versions are requires-python's (3.12+)
+# release on v* tags, with yamawake's wheels and sdist, so that pip needs that one release page and no Rust toolchain. The Python versions are requires-python's (3.12+)
 # up to yamawake's wheels (3.13); the platforms are yamawake's and riichienv's (no macOS x86_64).
 # Runs only in the public repository.
 name: wheels
@@ -16,7 +16,7 @@ permissions:
   contents: read
 
 env:
-  YAMAWAKE: v0.21.1      # the yamawake release whose wheels the tests install: pyproject.toml's version
+  YAMAWAKE: v0.21.1      # the yamawake release the tests install and the release carries: pyproject.toml's version
 
 jobs:
   linux:
@@ -121,6 +121,10 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      - name: yamawake's wheels and sdist, so that one --find-links page has both packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download "$YAMAWAKE" -R ShintaroMinami/yamawake-mahjong-arena -D dist
       - uses: softprops/action-gh-release@v2
         with:
           files: dist/*
