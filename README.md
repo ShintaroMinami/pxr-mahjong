@@ -34,7 +34,7 @@ class MyBot:
     def act_batch(self, decisions):
         return [d.obs.legal_actions()[0] for d in decisions]   # pick one legal action per decision
 
-r = run_match(lineup(MyBot(), pxr.load(), "2v2"), walls=100, wall_seed=7)
+r = run_match(lineup(MyBot(), pxr.load(), "2v2"), walls=100, wall_seed=777)
 print(r.table())   # each side's average rank and points, with standard errors
 ```
 
@@ -88,7 +88,7 @@ settings below are keyword arguments, as in `pxr.load(device="cpu")`.
 Installing pxr-mahjong makes pxr a yamawake player, `pxr[:<weights>][:KEY=VALUE...]` with the settings above as KEY:
 
 ```sh
-yamawake-arena --mode 2v2 --players pxr rulebot --walls 10 --wall-seed 7
+yamawake-arena --mode 2v2 --players pxr rulebot --walls 10 --wall-seed 777
 ```
 
 ## License

@@ -30,7 +30,7 @@ class MyBot:
     def act_batch(self, decisions):
         return [d.obs.legal_actions()[0] for d in decisions]   # pick one legal action per decision
 
-r = run_match(lineup(MyBot(), pxr.load(), "2v2"), walls=100, wall_seed=7)
+r = run_match(lineup(MyBot(), pxr.load(), "2v2"), walls=100, wall_seed=777)
 print(r.table())   # each side's average rank and points, with standard errors
 ```
 
@@ -77,7 +77,7 @@ for seed in range(20):                                         # 20 hanchan; see
 pxr-mahjong を入れると、pxr を yamawake のプレイヤー `pxr[:<weights>][:KEY=VALUE...]` として選べます。KEY には上の設定の名前を使います。
 
 ```sh
-yamawake-arena --mode 2v2 --players pxr rulebot --walls 10 --wall-seed 7
+yamawake-arena --mode 2v2 --players pxr rulebot --walls 10 --wall-seed 777
 ```
 
 ## ライセンス
