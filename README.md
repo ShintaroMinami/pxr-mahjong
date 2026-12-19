@@ -48,6 +48,33 @@ print(r.table())   # each side's average rank and points, with standard errors
   ordinary random walls, see yamawake's
   [arena settings](https://github.com/ShintaroMinami/yamawake-mahjong-arena#arena-settings).
 
+## Use pxr in your own game environment
+
+pxr decides from its seat's riichienv [`Observation`](https://github.com/smly/RiichiEnv#observation), as
+[RiichiEnv](https://github.com/smly/RiichiEnv) gives it:
+
+```python
+from riichienv import GameRule, RiichiEnv
+from riichienv.agents import RandomAgent
+
+import pxr_mahjong as pxr
+
+env = RiichiEnv(game_mode="4p-red-half", rule=GameRule.default_tenhou())
+players = [pxr.load()] + [RandomAgent() for _ in range(3)]   # your bot in place of RandomAgent
+
+obs = env.reset()
+while not env.done():
+    obs = env.step({seat: players[seat].act(o) for seat, o in obs.items()})
+print(env.scores(), env.ranks())
+```
+
+- **Moves:** `act(obs)` returns one of `obs.legal_actions()`. `act_mjai(obs)` returns the same move in mjai form
+  (`{"type": "dahai", "actor": 0, "pai": "5m", "tsumogiri": false}`, ...), for an environment that speaks mjai.
+- **Observations from elsewhere:** an environment that sends the observation as base64 can pass
+  `riichienv.Observation.deserialize_from_base64(text)`.
+- **One player per table:** the player follows the kyoku of each seat it plays from the observations it gets, so give
+  it every decision of those seats, in order. It may play several seats of one table, and one hanchan after another.
+
 ## Model weights
 
 The weights are published on this repository's GitHub Releases page. `pxr.load()` takes them by default; to name
@@ -69,9 +96,6 @@ variable (`PXR_DEVICE`, `PXR_SAMPLE`, ...):
 | `threads` | torch's CPU threads |
 | `fast` | run the policy in half precision on a GPU (the same policy up to rounding) |
 | `amp` | `bf16` or `fp32` (default: `fp32` on the CPU, `bf16` elsewhere) |
-
-The player also takes one decision at a time, for a game loop of your own: `act(obs)` with a riichienv `Observation`
-(one player per table).
 
 ## From the command line
 

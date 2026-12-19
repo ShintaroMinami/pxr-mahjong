@@ -198,3 +198,24 @@ def test_match_reads_pxr_specs_as_yamawake(tmp_path, monkeypatch) -> None:
     assert default_label(spec) == Path(ckpt).name and default_label("suzume:call=0") == "suzume"
     p = build_agent(spec, "A")
     assert isinstance(p, PxrPlayer) and p.name == "A" and p.sample and p.gen.initial_seed() == 4
+
+
+def test_act_mjai_in_riichienv(tmp_path, monkeypatch) -> None:
+    """act_mjai is act's move in mjai form: on the same observations, a second player's mjai reply selects the same
+    action, with the seat as actor and tsumogiri on discards."""
+    from riichienv import GameRule, RiichiEnv
+    monkeypatch.setenv("PXR_DEVICE", "cpu")
+    ckpt = _tiny(tmp_path)
+    a, b = PxrPlayer("a", ckpt=ckpt), PxrPlayer("b", ckpt=ckpt)
+    env = RiichiEnv(game_mode="4p-red-single", rule=GameRule.default_tenhou(), seed=3)
+    obs, kinds = env.reset(), Counter()
+    while not env.done():
+        acts = {}
+        for i, o in obs.items():
+            acts[i], m = a.act(o), b.act_mjai(o)
+            assert m["actor"] == i and o.select_action_from_mjai(m).encode() == acts[i].encode()
+            if m["type"] == "dahai":
+                assert m["tsumogiri"] == (acts[i].tile == o.drawn_tile)
+            kinds[m["type"]] += 1
+        obs = env.step(acts)
+    assert kinds["dahai"] > 0

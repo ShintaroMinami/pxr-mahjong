@@ -342,6 +342,18 @@ class PxrPlayer:
         tr.feed(obs.new_events())
         return self.act_batch([decision_of(0, obs.player_id, obs, tr)])[0]
 
+    def act_mjai(self, obs) -> dict:
+        """`act`'s move in mjai form, for an environment that speaks mjai: the seat as `actor`, and `tsumogiri` on a
+        discard."""
+        import json
+        action = self.act(obs)
+        ev = action.to_mjai()
+        ev = dict(json.loads(ev) if isinstance(ev, str) else ev)
+        ev.setdefault("actor", obs.player_id)
+        if ev.get("type") == "dahai":
+            ev["tsumogiri"] = obs.drawn_tile is not None and action.tile == obs.drawn_tile
+        return ev
+
     def act_batch(self, decisions: list) -> list:
         """One action per decision (yamawake's Decision: game, seat, obs, kyoku_events)."""
         out: list = [None] * len(decisions)
