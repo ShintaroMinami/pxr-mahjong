@@ -18,6 +18,28 @@ pip install pxr-mahjong -f https://shintarominami.github.io/pxr-mahjong
 
 Python 3.12 以上が必要です。Linux（x86_64、aarch64）と macOS（Apple silicon）には wheel が用意されています。それ以外の環境では pip がソースからビルドするので、 Rust のツールチェーン（1.88 以上）が必要です。
 
+## 自分の対局環境で pxr を使う
+
+pxr の入出力は [RiichiEnv](https://github.com/smly/RiichiEnv) に準拠しています。riichienv の [`Observation`](https://github.com/smly/RiichiEnv#observation) を渡すと、`obs.legal_actions()` の 1 つを riichienv の `Action` として返します。RiichiEnv の対局ループでは次のようになります。
+
+```python
+from riichienv import GameRule, RiichiEnv
+from riichienv.agents import RandomAgent
+
+import pxr_mahjong as pxr
+
+players = [pxr.load()] + [RandomAgent() for _ in range(3)]   # your bot in place of RandomAgent
+for seed in range(20):                                         # 20 hanchan; seed: the walls
+    env = RiichiEnv(game_mode="4p-red-half", rule=GameRule.default_tenhou(), seed=seed)
+    obs = env.reset()
+    while not env.done():
+        obs = env.step({seat: players[seat].act(o) for seat, o in obs.items()})
+    print(env.ranks())
+```
+
+- `act_mjai(obs)` は同じ手を mjai の形で返します。
+- pxr のプレイヤーは 1 卓に 1 つ使い、受け持つ席の判断をすべて順に渡してください。
+
 ## 自作のボットと pxr を対局させる
 
 `act_batch` を持つクラスとしてボットを書き、pxr と一緒に [yamawake](https://github.com/ShintaroMinami/yamawake-mahjong-arena) の `run_match` に渡します。
@@ -38,28 +60,6 @@ print(r.table())   # each side's average rank and points, with standard errors
 - mjai で答えるボットは `d.obs.select_action_from_mjai(reply)` を返せば済みます。
 - `"2v2"` は自作のボットと pxr を交互に座らせ、`"1v3"` は自作のボット 1 人を pxr 3 人と対局させます。2v2 では 100 牌山で 200 半荘になります。
 - `wall_seed` で牌山を選べます。同じ seed なら同じ牌山になります。`wall_seed` を指定しなければ、毎回 yamawake の標準の牌山を使います。標準の牌山は `wall_base=0` から番号順に作る牌山で、どの seed でも（`wall_seed=0` でも）同じ牌山にはなりません。
-
-## 自分の対局環境で pxr を使う
-
-riichienv の `Observation` を渡して、pxr を直接呼ぶこともできます。たとえば [RiichiEnv](https://github.com/smly/RiichiEnv) の対局ループでは次のようになります。
-
-```python
-from riichienv import GameRule, RiichiEnv
-from riichienv.agents import RandomAgent
-
-import pxr_mahjong as pxr
-
-players = [pxr.load()] + [RandomAgent() for _ in range(3)]   # your bot in place of RandomAgent
-for seed in range(20):                                         # 20 hanchan; seed: the walls
-    env = RiichiEnv(game_mode="4p-red-half", rule=GameRule.default_tenhou(), seed=seed)
-    obs = env.reset()
-    while not env.done():
-        obs = env.step({seat: players[seat].act(o) for seat, o in obs.items()})
-    print(env.ranks())
-```
-
-- `act(obs)` は `obs.legal_actions()` の 1 つを返します。`act_mjai(obs)` は同じ手を mjai の形で返します。
-- pxr のプレイヤーは 1 卓に 1 つ使い、受け持つ席の判断をすべて順に渡してください。
 
 ## モデルと設定
 

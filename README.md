@@ -21,6 +21,30 @@ pip install pxr-mahjong -f https://shintarominami.github.io/pxr-mahjong
 Python 3.12 or later. There are wheels for Linux (x86_64, aarch64) and macOS (Apple silicon); elsewhere pip builds
 from source, which needs a Rust toolchain (1.88 or later).
 
+## Use pxr in your own game environment
+
+pxr's inputs and outputs follow [RiichiEnv](https://github.com/smly/RiichiEnv): given a riichienv
+[`Observation`](https://github.com/smly/RiichiEnv#observation), it returns one of `obs.legal_actions()` as a riichienv
+`Action`. In a RiichiEnv loop:
+
+```python
+from riichienv import GameRule, RiichiEnv
+from riichienv.agents import RandomAgent
+
+import pxr_mahjong as pxr
+
+players = [pxr.load()] + [RandomAgent() for _ in range(3)]   # your bot in place of RandomAgent
+for seed in range(20):                                         # 20 hanchan; seed: the walls
+    env = RiichiEnv(game_mode="4p-red-half", rule=GameRule.default_tenhou(), seed=seed)
+    obs = env.reset()
+    while not env.done():
+        obs = env.step({seat: players[seat].act(o) for seat, o in obs.items()})
+    print(env.ranks())
+```
+
+- `act_mjai(obs)` returns the same move in mjai form.
+- Use one pxr player per table, and give it every decision of its seats, in order.
+
 ## Play your bot against pxr
 
 Write your bot as a class with `act_batch`, and play it against pxr with
@@ -46,29 +70,6 @@ print(r.table())   # each side's average rank and points, with standard errors
   hanchan.
 - `wall_seed` picks the walls: the same seed gives the same walls. Without it, every run plays yamawake's standard
   walls, numbered from `wall_base=0`; no seed gives these walls (not even `wall_seed=0`).
-
-## Use pxr in your own game environment
-
-You can also call pxr on riichienv `Observation`s, for example in a [RiichiEnv](https://github.com/smly/RiichiEnv)
-loop:
-
-```python
-from riichienv import GameRule, RiichiEnv
-from riichienv.agents import RandomAgent
-
-import pxr_mahjong as pxr
-
-players = [pxr.load()] + [RandomAgent() for _ in range(3)]   # your bot in place of RandomAgent
-for seed in range(20):                                         # 20 hanchan; seed: the walls
-    env = RiichiEnv(game_mode="4p-red-half", rule=GameRule.default_tenhou(), seed=seed)
-    obs = env.reset()
-    while not env.done():
-        obs = env.step({seat: players[seat].act(o) for seat, o in obs.items()})
-    print(env.ranks())
-```
-
-- `act(obs)` returns one of `obs.legal_actions()`; `act_mjai(obs)` returns the same move in mjai form.
-- Use one pxr player per table, and give it every decision of its seats, in order.
 
 ## Weights and settings
 
