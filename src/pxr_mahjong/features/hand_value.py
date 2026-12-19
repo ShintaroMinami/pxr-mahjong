@@ -3,7 +3,8 @@ after each discard slot and candidate, from pxr_rs."""
 from __future__ import annotations
 
 import numpy as np
-import pxr_rs
+
+from pxr_mahjong import pxr_rs
 
 HV_N = 6
 

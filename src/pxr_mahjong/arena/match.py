@@ -1,6 +1,6 @@
 """A match chunk on yamawake's standard split walls: side A against side B, every wall in all its rotations.
 
-    python -m pxr_mahjong.arena.match --agent pxr:<model> --opponent suzume --walls 1000 --out <dir>
+    python -m pxr_mahjong.arena.match --agent pxr:<weights> --opponent suzume --walls 1000 --out <dir>
 """
 from __future__ import annotations
 
@@ -29,7 +29,8 @@ NOTE = "walls: yamawake standard split set"
 
 def add_match_args(ap: argparse.ArgumentParser, launch: bool = False) -> None:
     """Add the match's options; without `launch`, launch's own options are accepted and ignored."""
-    ap.add_argument("--agent", required=True, help="side A: pxr:<model>, ext:<path.py>:<Class> or a yamawake spec")
+    ap.add_argument("--agent", required=True,
+                    help="side A: pxr[:<weights>][:KEY=VALUE...] (plugin), ext:<path.py>:<Class> or a yamawake spec")
     ap.add_argument("--opponent", default="suzume", help="side B (as --agent)")
     ap.add_argument("--lineup", default="2v2", choices=("2v2", "1v3"))
     ap.add_argument("--walls", type=int, required=True, help="walls of the standard set from --offset")
@@ -68,17 +69,24 @@ def set_threads(n: int) -> None:
 
 
 def default_label(spec: str) -> str:
-    """An agent's label from its spec: the model of pxr:, else the spec's kind."""
-    kind, _, arg = spec.partition(":")
-    return arg.rsplit("/", 1)[-1] if kind == "pxr" and arg else kind
+    """An agent's label from its spec: the weights of pxr:, else the spec's kind."""
+    kind = spec.partition(":")[0]
+    if kind == "pxr":
+        from pxr_mahjong.paths import default_model
+        from pxr_mahjong.play.spec import parse
+        return (parse(spec)[0] or default_model()).rsplit("/", 1)[-1]
+    return kind
 
 
 def build_agent(spec: str, name: str) -> Any:
     """The agent of a spec, labeled `name`."""
     kind, _, arg = spec.partition(":")
-    if kind == "pxr" and arg:
+    if kind == "pxr":                                   # as yamawake seats it (plugin): pxr[:<weights>][:KEY=VALUE...]
+        from pxr_mahjong.paths import default_model
         from pxr_mahjong.play.player import PxrPlayer
-        return PxrPlayer(name, ckpt=arg)
+        from pxr_mahjong.play.spec import parse
+        weights, settings = parse(spec)
+        return PxrPlayer(name, ckpt=weights or default_model(), **settings)
     if kind == "ext" and arg:
         from pxr_mahjong.play.external import ExternalPlayer
         return ExternalPlayer(arg, name=name)
@@ -86,7 +94,8 @@ def build_agent(spec: str, name: str) -> Any:
     try:
         agent = yamawake.build_agent(spec)
     except ValueError as e:
-        raise SystemExit(f"unknown agent {spec!r} (pxr:<model>, ext:<path.py>:<Class>, or yamawake's: {e})") from None
+        raise SystemExit(f"unknown agent {spec!r} (pxr[:<weights>][:KEY=VALUE...], ext:<path.py>:<Class>, or "
+                         f"yamawake's: {e})") from None
     agent.name = name
     return agent
 

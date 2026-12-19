@@ -1,13 +1,15 @@
-"""The policy as an observation-lane arena player (greedy, or sampled with PXR_SAMPLE=1), configured by PXR_CKPT,
-PXR_DEVICE, PXR_AMP, PXR_THREADS and PXR_SEED; the reader's event loop is carried over between decisions.  PXR_FAST=1:
-the policy through model.fast (fp16 on a GPU, float32 on the CPU; the same policy up to rounding).
+"""The policy as an observation-lane arena player (greedy, or sampled with PXR_SAMPLE=1), configured by its arguments,
+else by PXR_CKPT, PXR_DEVICE, PXR_AMP, PXR_THREADS and PXR_SEED; the reader's event loop is carried over between
+decisions.  PXR_FAST=1: the policy through model.fast (fp16 on a GPU, float32 on the CPU; the same policy up to
+rounding).
 """
 from __future__ import annotations
 
 import os
 import time
+import warnings
 from collections import Counter
-
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -105,17 +107,47 @@ def _to_device(arrs: dict, dev: torch.device) -> dict:
     return out
 
 
+def _env_flag(value: bool | None, var: str) -> bool:
+    return os.environ.get(var, "0") == "1" if value is None else bool(value)
+
+
+def default_device() -> str:
+    """The torch device of a player given none: a CUDA GPU, else Apple's MPS, else the CPU, saying so."""
+    import torch
+    if torch.cuda.is_available():
+        return "cuda"
+    if torch.backends.mps.is_available():
+        return "mps"
+    warnings.warn("pxr: no GPU (CUDA or MPS) found, so the player runs on the CPU", stacklevel=2)
+    return "cpu"
+
+
 class PxrPlayer:
-    """A checkpoint's policy as an observation-lane player; ckpt: a model name or checkpoint path (None: PXR_CKPT)."""
+    """A checkpoint's policy as an observation-lane player.
+
+    Args:
+        name: The player's name in the logs.
+        ckpt: A registered model's name or a checkpoint's path (None: PXR_CKPT).
+        device: The torch device (None: PXR_DEVICE, else `default_device()`: a GPU if there is one, else the CPU).
+        fast: Run the policy through model.fast (None: PXR_FAST=1).
+        sample: Sample the actions by the policy's probabilities instead of the likeliest one (None: PXR_SAMPLE=1).
+        seed: The sampling's seed (None: PXR_SEED, else 0).
+        threads: torch's CPU threads, 0 leaving them as they are (None: PXR_THREADS, else 0).
+        amp: "bf16" or "fp32" (None: PXR_AMP, else fp32 on the CPU and bf16 elsewhere); with fast, fp32 on the CPU and
+            fp16 elsewhere.
+    """
 
     lane = "observation"
 
-    def __init__(self, name: str = "pxr", ckpt: str | None = None) -> None:
+    def __init__(self, name: str = "pxr", ckpt: str | Path | None = None, *, device: str | None = None,
+                 fast: bool | None = None, sample: bool | None = None, seed: int | None = None,
+                 threads: int | None = None, amp: str | None = None) -> None:
         import torch
 
         from pxr_mahjong.model.policy import Policy
         from pxr_mahjong.paths import checkpoint
-        self.ckpt, self.device = ckpt or os.environ["PXR_CKPT"], os.environ.get("PXR_DEVICE", "cpu")
+        self.ckpt = ckpt or os.environ["PXR_CKPT"]
+        self.device = device or os.environ.get("PXR_DEVICE") or default_device()
         self.path = checkpoint(self.ckpt)
         ck = torch.load(self.path, map_location=self.device, weights_only=False)
         self.m = Policy(**ck["config"]).to(self.device).eval()
@@ -124,14 +156,14 @@ class PxrPlayer:
         self.name, self.step = name, int(ck.get("step", -1))
         self.pending: dict = {}              # (game, seat) -> discard slot after a riichi declaration
         self.counters: Counter = Counter()
-        self.sample = os.environ.get("PXR_SAMPLE", "0") == "1"
-        self.gen = torch.Generator().manual_seed(int(os.environ.get("PXR_SEED", "0")))
-        self.amp = os.environ.get("PXR_AMP", "fp32" if self.device == "cpu" else "bf16")
+        self.sample = _env_flag(sample, "PXR_SAMPLE")
+        self.gen = torch.Generator().manual_seed(int(os.environ.get("PXR_SEED", "0")) if seed is None else seed)
+        self.amp = amp or os.environ.get("PXR_AMP", "fp32" if self.device == "cpu" else "bf16")
         # run: model.runner's Runner, made with the first slots
-        self.fast, self.run = os.environ.get("PXR_FAST", "0") == "1", None
+        self.fast, self.run = _env_flag(fast, "PXR_FAST"), None
         if self.fast:
             self.amp = "fp32" if self.device == "cpu" else "fp16"
-        threads = int(os.environ.get("PXR_THREADS", "0"))
+        threads = int(os.environ.get("PXR_THREADS", "0")) if threads is None else threads
         if threads:
             torch.set_num_threads(threads)
         self.views: dict = {}                # (game, seat) -> _View of its current kyoku
@@ -144,7 +176,7 @@ class PxrPlayer:
 
     def describe(self) -> dict:
         """The player's settings for the logs."""
-        return {"kind": "pxr", "name": self.name, "ckpt": self.ckpt, "path": str(self.path), "step": self.step,
+        return {"kind": "pxr", "name": self.name, "ckpt": str(self.ckpt), "path": str(self.path), "step": self.step,
                 "device": self.device, "amp": self.amp, "fast": self.fast, "sample": self.sample}
 
     def stats(self) -> dict:

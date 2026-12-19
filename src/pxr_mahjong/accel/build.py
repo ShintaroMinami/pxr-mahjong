@@ -1,7 +1,7 @@
 """The CUDA kernels' build: compiled with nvcc on the first use, into a cache directory outside the source tree.
 
     why = available()                                         # None, or why the kernels cannot be used here
-    lib = library(Path("native/pxr_cuda/blocks.cu"))          # a ctypes.CDLL, built once per sources, nvcc, flags, GPU
+    lib = library(CUDA / "blocks.cu")                         # a ctypes.CDLL, built once per sources, nvcc, flags, GPU
 """
 from __future__ import annotations
 
@@ -14,6 +14,8 @@ import subprocess
 from pathlib import Path
 
 import torch
+
+CUDA = Path(__file__).resolve().parent / "cuda"              # the kernels' sources (package data)
 
 
 def nvcc() -> str | None:

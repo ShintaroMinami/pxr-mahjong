@@ -64,8 +64,7 @@ import numpy as np
 import torch
 from torch import Tensor
 
-import pxr_rs
-
+from pxr_mahjong import pxr_rs
 from pxr_mahjong.model.runner import ONE_GAME_ROWS, room_per
 
 HANCHAN = 2                                     # riichienv's game mode

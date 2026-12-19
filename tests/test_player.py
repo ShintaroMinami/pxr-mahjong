@@ -3,6 +3,9 @@ reused in RiichiEnv's loop against a fresh one."""
 from __future__ import annotations
 
 from collections import Counter
+from pathlib import Path
+
+import pytest
 from types import SimpleNamespace
 
 import numpy as np
@@ -107,3 +110,91 @@ def test_act_in_riichienv(tmp_path, monkeypatch) -> None:
     p = PxrPlayer("tiny", ckpt=ckpt)
     play([p] + [RandomAgent() for _ in range(3)], 1)
     assert play([p] * 4, 2) == play([PxrPlayer("fresh", ckpt=ckpt)] * 4, 2) and p.counters["nn"] > 0
+
+
+def _tiny(tmp_path) -> str:
+    import torch
+    from pxr_mahjong.model.policy import Policy
+    torch.manual_seed(0)
+    m, ckpt = Policy(**TINY), str(tmp_path / "tiny.pt")
+    torch.save({"config": m.config, "model": m.state_dict(), "step": 0}, ckpt)
+    return ckpt
+
+
+def _no_gpu(monkeypatch) -> None:
+    import torch
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: False)
+
+
+def test_default_device(monkeypatch) -> None:
+    """A player given no device takes a CUDA GPU, else MPS, else the CPU with a warning."""
+    import torch
+
+    from pxr_mahjong.play.player import default_device
+    _no_gpu(monkeypatch)
+    with pytest.warns(UserWarning, match="no GPU"):
+        assert default_device() == "cpu"
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: True)
+    assert default_device() == "mps"
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    assert default_device() == "cuda"
+
+
+def test_published_weights_by_default(tmp_path, monkeypatch) -> None:
+    """With no weights named, pxr.load and the spec `pxr[:KEY=VALUE...]` take the catalogue's default."""
+    import yamawake
+
+    import pxr_mahjong as pxr
+    from pxr_mahjong import paths
+    from pxr_mahjong.play.spec import parse
+    assert paths.default_model() in paths.models()
+    assert parse("pxr") == (None, {}) and parse("pxr:sample=1:seed=2") == (None, {"sample": True, "seed": 2})
+    assert parse("pxr:w.pt:seed=2") == ("w.pt", {"seed": 2})
+    ckpt = _tiny(tmp_path)
+    monkeypatch.setattr(paths, "default_model", lambda: ckpt)
+    assert pxr.load(device="cpu").ckpt == ckpt
+    p = yamawake.build_agent("pxr:device=cpu")
+    assert isinstance(p, PxrPlayer) and p.ckpt == ckpt and p.name == "pxr:device=cpu"
+
+
+def test_load_settings(tmp_path, monkeypatch) -> None:
+    """pxr.load: an argument wins over its environment variable, which is the default of one left None."""
+    import pxr_mahjong as pxr
+    ckpt = _tiny(tmp_path)
+    for var in ("PXR_DEVICE", "PXR_AMP", "PXR_FAST", "PXR_THREADS"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("PXR_SAMPLE", "1")
+    monkeypatch.setenv("PXR_SEED", "5")
+    _no_gpu(monkeypatch)
+    with pytest.warns(UserWarning, match="no GPU"):
+        p = pxr.load(ckpt)
+    assert isinstance(p, PxrPlayer) and p.name == "tiny" and p.device == "cpu" and p.amp == "fp32"
+    assert p.sample and not p.fast and p.gen.initial_seed() == 5
+    p = pxr.load(ckpt, device="cpu", sample=False, seed=7, fast=True)
+    assert not p.sample and p.fast and p.gen.initial_seed() == 7
+
+
+def test_yamawake_player_spec(tmp_path, monkeypatch) -> None:
+    """yamawake's build_agent seats pxr:<weights>[:KEY=VALUE...] through the entry point: the spec's pairs win over the
+    caller's options, other options are ignored, an unknown key stops."""
+    import yamawake
+    monkeypatch.delenv("PXR_SAMPLE", raising=False)
+    ckpt = _tiny(tmp_path)
+    spec = f"pxr:{ckpt}:sample=1:seed=3"
+    p = yamawake.build_agent(spec, device="cpu", seed=9, call="0")
+    assert isinstance(p, PxrPlayer) and p.lane == "observation" and p.name == spec
+    assert p.device == "cpu" and p.sample and p.gen.initial_seed() == 3
+    with pytest.raises(ValueError, match="KEY=VALUE"):
+        yamawake.build_agent(f"pxr:{ckpt}:temperature=2")
+
+
+def test_match_reads_pxr_specs_as_yamawake(tmp_path, monkeypatch) -> None:
+    """arena.match seats pxr:<weights>[:KEY=VALUE...] as the plugin does, under its own label."""
+    from pxr_mahjong.arena.match import build_agent, default_label
+    monkeypatch.delenv("PXR_SAMPLE", raising=False)
+    ckpt = _tiny(tmp_path)
+    spec = f"pxr:{ckpt}:sample=1:seed=4:device=cpu"
+    assert default_label(spec) == Path(ckpt).name and default_label("suzume:call=0") == "suzume"
+    p = build_agent(spec, "A")
+    assert isinstance(p, PxrPlayer) and p.name == "A" and p.sample and p.gen.initial_seed() == 4

@@ -1,6 +1,6 @@
 """Run a match (arena.match) as parallel chunk processes; options other than launch's own go to each chunk.
 
-    python -m pxr_mahjong.arena.launch --agent pxr:<model> --opponent suzume --walls 1000 --procs 4 --out <dir>
+    python -m pxr_mahjong.arena.launch --agent pxr:<weights> --opponent suzume --walls 1000 --procs 4 --out <dir>
 """
 from __future__ import annotations
 

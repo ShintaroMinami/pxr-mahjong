@@ -103,6 +103,25 @@ def test_names_and_paths(registry, tmp_path, monkeypatch) -> None:
     assert paths.model_path("m", verify=False) == flat / "m.pt"
 
 
+def test_download_by_url(tmp_path, monkeypatch) -> None:
+    """A missing file with a url is fetched (through .part, size and md5 checked); a wrong one is not put in place; the
+    package's catalogue keeps its files in the cache folder (or PXR_MODELS)."""
+    src, man = tmp_path / "release.pt", tmp_path / "pub" / "params" / "models.json"
+    src.write_bytes(b"weights")
+    man.parent.mkdir(parents=True)
+    entry = {"path": "m.pt", "size": 7, "md5": hashlib.md5(b"weights").hexdigest(), "url": src.as_uri()}
+    man.write_text(json.dumps({"models": [{"name": "m", **entry}, {"name": "bad", **entry, "path": "bad.pt",
+                                                                   "md5": "0" * 32}]}))
+    monkeypatch.setattr(paths, "OVERRIDE", None)
+    monkeypatch.setattr(paths, "MANIFESTS", (man,))
+    got = paths.model_path("m")
+    assert got == tmp_path / "pub" / "models" / "m.pt" and got.read_bytes() == b"weights"
+    with pytest.raises(ValueError, match="md5"):
+        paths.model_path("bad")
+    assert not (tmp_path / "pub" / "models" / "bad.pt").exists()
+    assert paths.models_dir(paths.CATALOGUE) == paths.MODELS and paths.CATALOGUE.parent == Path(paths.__file__).parent
+
+
 def test_a_changed_or_missing_file_stops(registry) -> None:
     registry.write_bytes(b"weightZ")                       # same size, other bytes
     with pytest.raises(ValueError, match="not the registered"):

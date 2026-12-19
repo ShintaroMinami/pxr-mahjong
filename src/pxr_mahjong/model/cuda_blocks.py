@@ -1,4 +1,4 @@
-"""The transformer blocks of model.fast as hand-written CUDA kernels (native/pxr_cuda/blocks.cu).
+"""The transformer blocks of model.fast as hand-written CUDA kernels (accel/cuda/blocks.cu).
 
     lib = library(SRC)                                        # accel.build's: nvcc on the first use, then a cache
     stack = Stack(blocks, biases, seqs, tokens, last)         # model.fast._Block's and their biases (1, heads, T, T)
@@ -10,14 +10,13 @@ padded to a multiple of 16 tokens, the padding masked by the bias.
 from __future__ import annotations
 
 import ctypes
-from pathlib import Path
 
 import torch
 from torch import Tensor
 
-from pxr_mahjong.accel.build import library
+from pxr_mahjong.accel.build import CUDA, library
 
-SRC = Path(__file__).resolve().parents[3] / "native" / "pxr_cuda" / "blocks.cu"
+SRC = CUDA / "blocks.cu"
 MASK = -3e4                                         # a masked key's bias, in fp16's range
 
 
@@ -81,7 +80,7 @@ def pack_norm(w: Tensor) -> Tensor:
 
 def pack_b8(w: Tensor) -> Tensor:
     """An int8 weight (16 out, 32 in) -> (out, in, 32, 16): the right operand of the INT8 products, the inputs in the
-    order the accumulators of two tiles have them (native/pxr_cuda/blocks.cu)."""
+    order the accumulators of two tiles have them (accel/cuda/blocks.cu)."""
     k = torch.arange(32, device=w.device)
     order = k // 16 * 16 + k % 4 // 2 * 8 + k % 16 // 4 * 2 + k % 2
     n, m = w.shape[0] // 16, w.shape[1] // 32

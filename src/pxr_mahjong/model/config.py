@@ -4,14 +4,15 @@ from __future__ import annotations
 import tomllib
 from pathlib import Path
 
-from pxr_mahjong.paths import REPO
+from pxr_mahjong.paths import REPO, SOURCE, resolve
 
 
 def load_model_config(path: str | Path) -> dict:
-    """A model's constructor arguments from a TOML file (a relative path not found is taken from the repository)."""
+    """A model's constructor arguments from a TOML file (a relative path not found is taken from the repository in a
+    source checkout, else from paths.ROOT)."""
     p = Path(path)
     if not p.is_absolute() and not p.exists():
-        p = REPO / p
+        p = REPO / p if SOURCE else resolve(p)
     return tomllib.loads(p.read_text())
 
 

@@ -7,7 +7,7 @@ native/*/target/
 .pytest_cache/
 .ruff_cache/
 
-# weights (registered in the params/models.json manifest; stored under models/)
+# weights (registered in the manifests; stored in the cache folder, or in models/ beside a params/)
 models/
 
 # local work

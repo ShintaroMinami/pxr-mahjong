@@ -5,68 +5,101 @@ The model maintains a separate state for each player and updates it by attending
 past discards from that player's perspective. The policy uses these states and the
 agent's hand to score legal actions.
 
-## Installation
-
-You'll need Python 3.12 or later, [uv](https://docs.astral.sh/uv/), and Rust 1.88 or later.
-
-From the repository root, run the following command to install the dependencies
-and build the Rust extension.
+## Install
 
 ```sh
-uv sync
+pip install "pxr-mahjong==0.1.0" \
+    --find-links https://github.com/ShintaroMinami/pxr-mahjong/releases/expanded_assets/v0.1.0 \
+    --find-links https://github.com/ShintaroMinami/yamawake-mahjong-arena/releases/expanded_assets/v0.21.1
 ```
+
+You need Python 3.12 or later. The two links are the GitHub Releases pages of pxr-mahjong and of its game engine,
+[yamawake](https://github.com/ShintaroMinami/yamawake-mahjong-arena); neither package is on PyPI. They carry wheels
+for Linux (x86_64, aarch64) and macOS (Apple silicon) with Python 3.12 and 3.13. Elsewhere, pip builds the packages
+from source, which needs a Rust toolchain (1.88 or later).
+
+## Play your bot against pxr
+
+Write your bot as a class with `act_batch`, and pass it to yamawake's `run_match` together with pxr:
+
+```python
+import pxr_mahjong as pxr
+from yamawake import lineup, run_match
+
+class MyBot:
+    def act_batch(self, decisions):
+        return [d.obs.legal_actions()[0] for d in decisions]   # your choice: one legal action per decision
+
+r = run_match(lineup(MyBot(), pxr.load(), "2v2"), walls=100)
+print(r.table())   # each side's average rank and points, with standard errors
+```
+
+`pxr.load()` gives pxr with the published weights (downloaded the first time), on a GPU if there is one.
+
+- **Decisions:** `act_batch` receives the decisions of every game waiting on your bot at once, so a model can batch
+  them. It returns one action for each, in the same order, chosen from `d.obs.legal_actions()`. A decision `d` has
+  `d.obs`, a riichienv [`Observation`](https://github.com/smly/RiichiEnv#observation) (`legal_actions()`, `hand`,
+  `discards`, `scores`, ...), `d.seat`, and `d.kyoku_events`, the kyoku's mjai events so far.
+- **mjai bots:** if your bot answers in mjai, `d.obs.select_action_from_mjai(reply)` turns its reply (a dict or a JSON
+  string) into the action.
+- **Name:** the results show your bot's class name; for another name, add `describe()` returning
+  `{"kind": ..., "name": ...}`.
+- **Seating:** `"2v2"` seats your bot and pxr alternately; `"1v3"` puts your bot against three pxr.
+- **Walls:** by default the games use yamawake's standard walls, split per seat and played from both seatings, so both
+  sides get the same draws, and runs on the same walls can be compared. In 2v2, 100 walls make 200 hanchan. For
+  ordinary random walls, see yamawake's
+  [arena settings](https://github.com/ShintaroMinami/yamawake-mahjong-arena#arena-settings).
 
 ## Model weights
 
-The weights will be published on this repository's GitHub Releases page.
-Put the downloaded `.pt` file in `models/`. Wherever a checkpoint is asked for, pass either
-its name from `params/models.json` (the file's md5 is checked) or the path to a `.pt` file.
-Relative paths are resolved from the repository root (or from `PXR_ROOT` if set).
-Below, `<weights>` stands for such a name or path.
+The weights are published on this repository's GitHub Releases page. `pxr.load()` takes them by default; to name
+weights (`<weights>` below), pass a registered name (`pxr.models()` lists them) or the path to a `.pt` file.
+A registered name is downloaded the first time into `~/.cache/pxr-mahjong/models`
+(`$XDG_CACHE_HOME/pxr-mahjong/models` if set; set `PXR_MODELS` to use another folder), and its md5 is checked.
+Relative paths are resolved from the current directory (from `PXR_ROOT` if set).
 
-## Play
+## The pxr player's settings
 
-This example uses [RiichiEnv](https://github.com/smly/RiichiEnv) to play one
-hanchan under Tenhou rules against three random opponents.
+`pxr.load("<weights>", device="cpu")` takes these settings; each one left unset falls back to its environment
+variable (`PXR_DEVICE`, `PXR_SAMPLE`, ...):
+
+| Setting | Meaning |
+|---|---|
+| `device` | `cuda`, `mps` or `cpu`. Default: a CUDA GPU, else Apple's MPS, else the CPU (with a warning) |
+| `sample` | sample each action by the policy's probabilities instead of playing the likeliest one |
+| `seed` | the sampling's seed (default 0) |
+| `threads` | torch's CPU threads |
+| `fast` | run the policy in half precision on a GPU (the same policy up to rounding) |
+| `amp` | `bf16` or `fp32` (default: `fp32` on the CPU, `bf16` elsewhere) |
+
+The player also takes one decision at a time, for a game loop of your own: `act(obs)` with a riichienv `Observation`
+(one player per table).
+
+## From the command line
+
+Installing pxr-mahjong makes pxr a yamawake player, `pxr[:<weights>][:KEY=VALUE...]`, with the settings above as
+KEY. It plays against yamawake's own players (`rulebot`, `suzume`, ...):
+
+```sh
+yamawake-arena --mode 2v2 --players pxr rulebot --walls 10
+```
+
+`pxr:sample=1` samples the actions; `pxr:<weights>:device=cpu` names the weights and the device. In Python,
+`yamawake.build_agent("pxr")` gives the same player.
+
+## pxr against pxr on a GPU
+
+`duel` plays two policies against each other (2v2, the same walls from both seatings) on batched Rust engines
+and the GPU, and returns A's mean rank, points and score with their standard errors:
 
 ```python
-from riichienv import GameRule, RiichiEnv
-from riichienv.agents import RandomAgent
-
-from pxr_mahjong import PxrPlayer
-
-env = RiichiEnv(game_mode="4p-red-half", rule=GameRule.default_tenhou())
-players = [PxrPlayer(ckpt="<weights>")] + [RandomAgent() for _ in range(3)]
-
-obs = env.reset()
-while not env.done():
-    actions = {i: players[i].act(o) for i, o in obs.items()}
-    obs = env.step(actions)
-
-print(env.scores(), env.ranks())
+pxr.duel("<weights>", "<other weights>", walls=1000)
 ```
 
-Use one `PxrPlayer` instance per table with `act()`. For multiple tables,
-`act_batch()` accepts a list of yamawake `Decision` objects.
-
-To play against `rulebot` from the command line, use
-[yamawake](https://github.com/ShintaroMinami/yamawake-mahjong-arena)'s standard
-split walls. By default (2v2) each wall is played from both seatings, so 10 walls make
-20 hanchan; `--lineup 1v3` plays each wall in all four seat rotations.
+The same from the command line (it also saves the per-wall results):
 
 ```sh
-uv run python -m pxr_mahjong.arena.match --agent pxr:<weights> --opponent rulebot --walls 10 --out work/try
-```
-
-Set `PXR_DEVICE` to `cpu`, `mps`, or `cuda` to select the inference device (default: `cpu`).
-
-## Fast path
-
-`pxr_mahjong.arena.duel` plays two policies against each other (2v2, the same walls
-from both seatings) on batched Rust engines and the GPU:
-
-```sh
-uv run python -m pxr_mahjong.arena.duel --a <weights> --b <other weights> --walls 1000 --save work/duels/a.npz
+python -m pxr_mahjong.arena.duel --a <weights> --b <other weights> --walls 1000 --save work/duels/a.npz
 ```
 
 It runs the policies on hand-written CUDA kernels, which need:
@@ -77,11 +110,15 @@ It runs the policies on hand-written CUDA kernels, which need:
 
 The first use builds the kernels with `nvcc` into `~/.cache/pxr-mahjong/cuda`
 (about 40 s in our test). Without the kernels, the duel prints a warning and falls back
-to plain PyTorch. `PxrPlayer` and `arena.match` always run on plain PyTorch.
+to plain PyTorch. The players of `load` always run on plain PyTorch.
 
-Once the kernels are built, the duel starts in seconds. For long evaluations add `--compile`
-(torch.compile between the kernels): play was about 36% faster, measured on an RTX 4000 Ada,
+Once the kernels are built, the duel starts in seconds. For long evaluations add `--compile` (`compile=True`;
+torch.compile between the kernels): play was about 36% faster, measured on an RTX 4000 Ada,
 but the first run compiles for about 3 minutes and later runs take about 20 s to start.
+
+## Development
+
+Clone the repository and run `uv sync` in it ([uv](https://docs.astral.sh/uv/)); `uv run pytest` runs the tests.
 
 ## License
 

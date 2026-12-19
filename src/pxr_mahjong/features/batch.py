@@ -7,8 +7,8 @@ import time
 from typing import Any
 
 import numpy as np
-import pxr_rs
 
+from pxr_mahjong import pxr_rs
 from pxr_mahjong.features import decision as I
 from pxr_mahjong.features.analytic import analytic_features_batch
 from pxr_mahjong.features.hand_value import hand_value_rows_batch

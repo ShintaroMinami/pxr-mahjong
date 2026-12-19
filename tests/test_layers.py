@@ -1,15 +1,18 @@
-"""The public package's import layers (util, paths, game, features, accel, model, play, arena): every module's imports
-of the package against the table of the parts it may import."""
+"""The public package's import layers (util, paths, game, features, accel, model, play, arena, api, plugin): every
+module's imports of the package against the table of the parts it may import."""
 from __future__ import annotations
 
 import ast
 from pathlib import Path
 
-SRC = Path(__file__).resolve().parents[1] / "src" / "pxr_mahjong"
+import pxr_mahjong
+
+SRC = Path(pxr_mahjong.__file__).resolve().parent         # the package as imported: the source tree, or a wheel's
 BASE = {"paths", "game", "features"}
 ALLOWED = {"util": {"util"}, "paths": {"paths"}, "game": {"game"}, "features": BASE, "accel": {"accel"},
            "model": BASE | {"accel", "model"}, "play": BASE | {"accel", "model", "play"},
-           "arena": BASE | {"util", "accel", "model", "play", "arena"}}
+           "arena": BASE | {"util", "accel", "model", "play", "arena"},
+           "api": BASE | {"util", "accel", "model", "play", "arena", "api"}, "plugin": {"play", "api", "plugin"}}
 
 
 def imports(path: Path) -> list[tuple[int, str]]:

@@ -3,7 +3,8 @@ and furiten per discard slot, and per-candidate rows."""
 from __future__ import annotations
 
 import numpy as np
-import pxr_rs
+
+from pxr_mahjong import pxr_rs
 
 # the outputs in order as (name, size); size 0: one per candidate
 I8_LAYOUT = (("slot_discard", 37), ("slot_riichi", 37), ("shanten_after", 37), ("eff_after", 37 * 34),

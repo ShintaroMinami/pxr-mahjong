@@ -6,9 +6,9 @@ from dataclasses import dataclass, field
 from typing import NamedTuple
 
 import numpy as np
-import pxr_rs
 import riichienv as rv
 
+from pxr_mahjong import pxr_rs
 from pxr_mahjong.game.tiles import IdAllocator, Tile
 
 NOT_YAKU = {31, 32, 33, 34}                    # riichienv ids of dora, red dora, ura dora, nuki dora

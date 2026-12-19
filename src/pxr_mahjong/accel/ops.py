@@ -10,16 +10,14 @@ from __future__ import annotations
 
 import ctypes
 import functools
-from pathlib import Path
 
 import numpy as np
 import torch
 from torch import Tensor
 
-from pxr_mahjong.accel.build import library
+from pxr_mahjong.accel.build import CUDA, library
 
-
-SRC = Path(__file__).resolve().parents[3] / "native" / "pxr_cuda" / "ops.cu"
+SRC = CUDA / "ops.cu"
 
 
 @functools.cache

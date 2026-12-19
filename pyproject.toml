@@ -8,31 +8,33 @@ license-files = ["LICENSE", "LICENSE-WEIGHTS"]
 authors = [{ name = "Shintaro Minami" }]
 requires-python = ">=3.12"
 dependencies = [
-    "pxr-rs",                    # the Rust extension (native/pxr_rs)
     "riichienv==0.4.8",          # the Observation / Action types and the hand evaluator (yamawake's pin)
     "torch>=2.15.0,<2.16",       # torch.compile and CUDA-graph settings (recompile_limit) are tested on 2.15
-    "yamawake",                  # the game: replays, matches, rules
+    "yamawake==0.21.1",          # the game: replays, matches, rules (not on PyPI: from its GitHub tag)
 ]
 
-[build-system]
-requires = ["uv_build>=0.9.26,<0.10.0"]
-build-backend = "uv_build"
+[project.entry-points."yamawake.agents"]
+pxr = "pxr_mahjong.plugin:register"     # the player spec pxr:<weights>[:KEY=VALUE...]
 
-[tool.uv.build-backend]
-module-name = "pxr_mahjong"
+[build-system]
+requires = ["maturin>=1.5,<2.0"]
+build-backend = "maturin"
+
+[tool.maturin]                   # the Rust extension (native/pxr_rs) built into the package as pxr_mahjong.pxr_rs
+manifest-path = "native/pxr_rs/Cargo.toml"
+python-source = "src"
+module-name = "pxr_mahjong.pxr_rs"
+features = ["extension-module"]
 
 [dependency-groups]
 dev = ["pytest>=9.2.0"]
 
 [tool.uv]
 default-groups = ["dev"]
+cache-keys = [{ file = "pyproject.toml" }, { file = "native/pxr_rs/Cargo.toml" }, { file = "native/pxr_rs/src/**/*.rs" }]
 
 [tool.uv.sources]
-pxr-rs = { workspace = true }
-yamawake = { git = "https://github.com/ShintaroMinami/yamawake-mahjong-arena.git", tag = "v0.21.0" }
-
-[tool.uv.workspace]
-members = ["native/pxr_rs"]
+yamawake = { git = "https://github.com/ShintaroMinami/yamawake-mahjong-arena.git", rev = "v0.21.1" }   # rev, not tag: then "git+...arena.git@v0.21.0" (README) matches it
 
 [tool.ruff]
 line-length = 120

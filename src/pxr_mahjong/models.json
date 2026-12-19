@@ -1,4 +1,5 @@
 {
+ "default": "pxr_7M_rl_v0",
  "models": [
   {
    "name": "pxr_7M_rl_v0",

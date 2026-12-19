@@ -1,0 +1,127 @@
+# Build wheels (Linux x86_64/aarch64, macOS arm64; CPython 3.12-3.13), test them, and attach them to the GitHub
+# release on v* tags, so that installing needs no Rust toolchain. The Python versions are requires-python's (3.12+)
+# up to yamawake's wheels (3.13); the platforms are yamawake's and riichienv's (no macOS x86_64).
+# Runs only in the public repository.
+name: wheels
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths-ignore: ["**.md"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  YAMAWAKE: v0.21.1      # the yamawake release whose wheels the tests install: pyproject.toml's version
+
+jobs:
+  linux:
+    if: github.repository == 'ShintaroMinami/pxr-mahjong'
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        target: [x86_64, aarch64]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: PyO3/maturin-action@v1
+        with:
+          target: ${{ matrix.target }}
+          manylinux: "2014"
+          args: --release --out dist -i python3.12 python3.13
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheels-linux-${{ matrix.target }}
+          path: dist
+
+  macos:
+    if: github.repository == 'ShintaroMinami/pxr-mahjong'
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: |
+            3.12
+            3.13
+      - uses: PyO3/maturin-action@v1
+        with:
+          target: aarch64
+          args: --release --out dist -i python3.12 python3.13
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheels-macos-arm64
+          path: dist
+
+  sdist:
+    if: github.repository == 'ShintaroMinami/pxr-mahjong'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: PyO3/maturin-action@v1
+        with:
+          command: sdist
+          args: --out dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdist
+          path: dist
+
+  # Install the built wheel with yamawake's release wheels (no Rust) and run the tests from a copy of tests/, so
+  # that the installed package, not the source tree, is what gets tested. torch comes from its CPU index on Linux.
+  test:
+    needs: [linux, macos]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-latest, artifact: wheels-linux-x86_64, python: "3.12"}
+          - {os: ubuntu-latest, artifact: wheels-linux-x86_64, python: "3.13"}
+          - {os: ubuntu-24.04-arm, artifact: wheels-linux-aarch64, python: "3.12"}
+          - {os: macos-15, artifact: wheels-macos-arm64, python: "3.12"}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist
+      - name: yamawake's wheels
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download "$YAMAWAKE" -R ShintaroMinami/yamawake-mahjong-arena -p '*.whl' -D dist
+      - name: Install
+        env:
+          PIP_EXTRA_INDEX_URL: ${{ runner.os == 'Linux' && 'https://download.pytorch.org/whl/cpu' || '' }}
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --only-binary pxr-mahjong,yamawake --find-links dist pxr-mahjong pytest
+      - name: Test
+        run: |
+          mkdir -p "$RUNNER_TEMP/t"
+          cp -r tests pyproject.toml "$RUNNER_TEMP/t/"
+          cd "$RUNNER_TEMP/t"
+          python -c "import pxr_mahjong, sys; print(pxr_mahjong.__file__)"
+          python -m pytest -q
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, sdist]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
