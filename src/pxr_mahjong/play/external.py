@@ -21,7 +21,7 @@ def load_class(spec: str) -> type:
 
 
 class ExternalPlayer:
-    """A loaded player's actions, with its describe() and stats() wrapped."""
+    """A loaded player's actions, with its describe() wrapped."""
 
     lane = "observation"
 
@@ -37,11 +37,6 @@ class ExternalPlayer:
         """The player's settings for the logs."""
         inner = self.player.describe() if hasattr(self.player, "describe") else {}
         return {"kind": "external", "name": self.name, "spec": self.spec, "player": inner}
-
-    def stats(self) -> dict:
-        """The loaded player's counters."""
-        inner = self.player.stats() if hasattr(self.player, "stats") else {}
-        return {"counters": dict(inner.get("counters", {}))}
 
     def act_batch(self, decisions: list) -> list:
         """The player's actions, one per decision."""

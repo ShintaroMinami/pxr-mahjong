@@ -1,16 +1,17 @@
-"""model.fast and model.runner (and the CUDA kernels, where there is a GPU and nvcc) against the policy's logits as the
-player computes them, on the batches of three single-kyoku games (on the GPU their first TICKS batches); the fallback to
-plain PyTorch.  The runner's CUDA graphs with and without torch.compile: test_compiled."""
+"""model.fast and model.runner (and the CUDA kernels, where there is a GPU and nvcc) against the policy's logits on the
+Python feature code's inputs (tests/reference.py), on the batches of three single-kyoku games (on the GPU their first
+TICKS batches); the fallback to plain PyTorch.  The runner's CUDA graphs with and without torch.compile:
+test_compiled."""
 from __future__ import annotations
 
 import json
-import os
 import shutil
 import warnings
 from pathlib import Path
 
 import pytest
 import torch
+from reference import RefPlayer
 
 from pxr_mahjong.accel.build import nvcc
 from pxr_mahjong.accel.stage import Mirror
@@ -19,7 +20,6 @@ from pxr_mahjong.model.fast import FastPolicy, flat_events
 from pxr_mahjong.model.layers import NEG
 from pxr_mahjong.model.policy import Policy
 from pxr_mahjong.model.runner import Runner
-from pxr_mahjong.play.player import PxrPlayer
 
 TINY = dict(
     d=32,
@@ -60,7 +60,7 @@ class _Enough(Exception):
     """The batches wanted are there: the play stops."""
 
 
-class _Keep(PxrPlayer):
+class _Keep(RefPlayer):
     """Keeps every batch on the host: the model's inputs (model.fast's form) and its logits; stops after `ticks`."""
 
     ticks: int | None = None
@@ -96,17 +96,12 @@ def _batches(config: dict, path: Path, dev: str = "cpu", ticks: int | None = Non
             for p in m.parameters():
                 p.add_(0.03 * torch.randn_like(p))
         torch.save({"config": m.config, "model": m.state_dict(), "step": 0}, path)
-        old = {k: os.environ.get(k) for k in ("PXR_DEVICE", "PXR_AMP")}
-        os.environ.update(PXR_DEVICE=dev, PXR_AMP="fp32")
+        p = _Keep("p", ckpt=str(path), device=dev)
+        p.ticks = ticks
         try:
-            p = _Keep("p", ckpt=str(path))
-            p.ticks = ticks
             stream_match([p] * 4, walls=3, wall_base=0, split_wall=False, rotate=False, flight=3, group=1, game_mode=0)
         except _Enough:
             pass
-        finally:
-            for k, v in old.items():
-                os.environ.pop(k, None) if v is None else os.environ.update({k: v})
         _PLAYED[key] = {k: v.clone() for k, v in m.state_dict().items()}, p.got, path
     state, got, first = _PLAYED[key]
     if path != first:
@@ -149,30 +144,22 @@ def test_fast_policy_on_the_cpu(tmp_path) -> None:
             assert float((run(x, on) - ref)[on][x["legal"].bool()[on]].abs().max()) < 2e-4
 
 
-def test_the_player_through_model_fast(tmp_path, monkeypatch) -> None:
-    """PXR_FAST=1 plays the same games, the slots' states kept when their number grows."""
-    from pxr_mahjong.arena.stream_match import stream_match
-    _, got = _batches(TINY, tmp_path / "tiny.pt")
-    monkeypatch.setenv("PXR_DEVICE", "cpu")
-    monkeypatch.setenv("PXR_FAST", "1")
-
-    class Log(PxrPlayer):
-        """Keeps the logits; makes the slots grow in the middle of the kyokus."""
-
-        logits: list = []
-
-        def _logits(self, todo: list) -> tuple:
-            if len(self.logits) == 10:
-                free, self.free = self.free, []
-                self.free = [self._slot(), *self.free, *free]
-            out = super()._logits(todo)
-            self.logits.append(out[0].clone())
-            return got[len(self.logits) - 1][1].clone(), out[1]      # the same moves, where two actions tie
-
-    p = Log("p", ckpt=str(tmp_path / "tiny.pt"))
-    stream_match([p] * 4, walls=3, wall_base=0, split_wall=False, rotate=False, flight=3, group=1, game_mode=0)
-    assert p.counters["pool_slots"] == 512 and len(p.logits) == len(got)
-    assert max(float((a - b)[x["legal"].bool()].abs().max()) for a, (x, b) in zip(p.logits, got)) < 2e-4
+def test_plain_threads_by_the_batch(tmp_path, monkeypatch) -> None:
+    """On the CPU a plain runner's call takes THREADS_PER_ROW threads per decision, at most the CPUs and torch's threads
+    as set elsewhere; a fixed number wins."""
+    m, got = _batches(TINY, tmp_path / "tiny.pt")
+    monkeypatch.setattr(R, "cpus", lambda: 6)
+    run = Runner(FastPolicy(m, torch.float32, slots=8), rows=32, events=256, trans=256, mb=5, emb=7, compiled=False)
+    torch.set_num_threads(8)
+    with torch.no_grad():
+        for cap in (8, 2):
+            for x, _ in got[:6]:
+                run(x)
+                assert torch.get_num_threads() == min(6, cap, R.THREADS_PER_ROW * len(x["rb"]))
+            torch.set_num_threads(2)
+        run.threads = 3
+        run(got[0][0])
+    assert torch.get_num_threads() == 3
 
 
 WHY = "made up by the test"
@@ -197,9 +184,14 @@ def test_fallback_to_plain_pytorch(tmp_path, monkeypatch) -> None:
         warnings.simplefilter("always")
         runs = [R.load_runner(tmp_path / f, 8, 32, int8=True, fallback=True) for f in ("a.pt", "b.pt")]
         alone = [R.load_runner(tmp_path / f, 8, 32, fallback=True) for f in ("a.pt", "b.pt")]
+        R._warn_plain.cache_clear()
+        cpu = R.load_runner(tmp_path / "a.pt", 8, 32, fallback=True, device="cpu")     # a device chosen: no warning
     said = [w for w in said if issubclass(w.category, RuntimeWarning)]
     assert len(said) == 1 and WHY in str(said[0].message)
     assert all(r.kernels is None and not r.native and not r.int8 and r.f.dev.type == "cpu" for r in runs)
+    assert cpu.f.dt == torch.float32 and cpu.plain
+    with pytest.raises(RuntimeError, match="device is cpu"):
+        R.load_runner(tmp_path / "a.pt", 8, 32, device="cpu")
     pol = Policies(runs)
     with torch.no_grad():
         for x, ref in got[:8]:

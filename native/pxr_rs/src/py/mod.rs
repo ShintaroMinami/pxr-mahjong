@@ -10,6 +10,8 @@ mod convert;
 #[cfg(feature = "extension-module")]
 mod play;
 #[cfg(feature = "extension-module")]
+mod seats;
+#[cfg(feature = "extension-module")]
 mod shanten;
 
 /// Mahjong rules, shanten, analytic features and the batched self-play engine.
@@ -18,5 +20,6 @@ mod shanten;
 fn pxr_rs(m: &pyo3::Bound<'_, pyo3::types::PyModule>) -> pyo3::PyResult<()> {
     shanten::register(m)?;
     play::register(m)?;
+    seats::register(m)?;
     analytic::register(m)
 }

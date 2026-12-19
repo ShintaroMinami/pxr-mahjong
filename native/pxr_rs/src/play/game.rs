@@ -3,11 +3,11 @@
 
 use std::collections::HashMap;
 
-use yamawake::riichienv_core::action::{Action, ActionType, Phase};
+use yamawake::riichienv_core::action::{Action, Phase};
 use yamawake::riichienv_core::state::GameState;
 use yamawake::riichienv_core::state::legal_actions::GameStateLegalActions;
 
-use super::actions::{discard_of, env_action, mask_of};
+use super::actions::{self, env_action};
 use super::batch::Sizes;
 use super::inputs::View;
 use super::kyoku::{Before, Kyoku};
@@ -189,22 +189,10 @@ impl<P: Plug> Game<P> {
         if legal.is_empty() {
             return Err(format!("game {} seat {seat}: no legal action", self.id));
         }
-        if let Some(slot) = self.riichi[seat].take()
-            && let Some(a) = discard_of(legal, usize::from(slot), self.state.drawn_tile)
-        {
-            return Ok(Ok(a.clone()));
-        }
-        if let [a] = legal
-            && a.action_type != ActionType::Riichi
-        {
-            return Ok(Ok(a.clone()));
-        }
-        let mask = mask_of(&self.state.players[seat], legal)?;
-        Ok(match mask.count_ones() {
-            0 => Ok(legal[0].clone()),
-            1 => Ok(env_action(legal, mask.trailing_zeros() as usize, self.state.drawn_tile)?.0),
-            _ => Err(mask),
-        })
+        let riichi = self.riichi[seat].take();
+        let p = &self.state.players[seat];
+        let k = actions::forced(legal, riichi, self.state.drawn_tile, &p.hand, p.melds.len())?;
+        Ok(k.map(|k| legal[k].clone()))
     }
 
     /// Hold the action of index `i` for the decision `row` of `rows`.

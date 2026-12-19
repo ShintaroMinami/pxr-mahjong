@@ -1,6 +1,6 @@
 """The policy's play-time forward pass reimplemented for the GPU: the same weights and the same mathematics as
-model.policy.Policy with the carried event states of play.player.PxrPlayer, in half precision, without the work whose
-result is fixed or unused:
+model.policy.Policy with the event loop's states carried over between batches, in half precision, without the work
+whose result is fixed or unused:
 
     the river's empty cells (the batch is cut to its longest river); the last block's 140 tokens nothing reads; the
     conditioning per seat instead of per cell; every attention bias that depends on the tiles alone (tables by the
@@ -10,8 +10,9 @@ result is fixed or unused:
     run = Runner(f)                            # model.runner: whole ticks as CUDA graphs of fixed micro-batches
     logits = run(x)                            # (M, 121): the new events into the games' states, then the decisions
 
-x: the arrays of PxrPlayer's batch (features.batch.collate's and the `n_*` / `c_*` bookkeeping) with the event windows
-flat, one row per event (`e_*`, `flat_events`), on the CPU or the GPU.
+x: a batch of play.engine's or play.seats' arrays (`batch_tensors`), on the CPU or the GPU; or the Python feature code's
+(features.batch.collate's and the `n_*` / `c_*` bookkeeping, the tests' reference) with its event windows flat, one row
+per event (`e_*`, `flat_events`).
 """
 from __future__ import annotations
 
@@ -24,7 +25,6 @@ from pxr_mahjong.model.layers import EMPTY, NEG, REL_BUCKETS, SEATS, TILES, TILE
 from pxr_mahjong.model.reader import CREATE_A, CREATE_B, NMAX, RECENCY_BUCKETS, TC_SIZES, _round_class, combine
 
 KT = SEATS * TILES                              # the read-out's kind tokens
-CELL_STEP = 8                                   # rivers are cut to a multiple of this
 # the event step's `e_*` arrays
 EVENT_KEYS = ("n_b", "nd_a", "decl_a", "riichi_a", "called_a", "after_a", "dora_k", "riichi_b", "rat_b")
 
@@ -32,6 +32,11 @@ EVENT_KEYS = ("n_b", "nd_a", "decl_a", "riichi_a", "called_a", "after_a", "dora_
 def _rms(x: Tensor, w: Tensor) -> Tensor:
     """RMSNorm in x's dtype (the mean square in float32)."""
     return x * (x.float().square().mean(-1, keepdim=True).add(1e-6).rsqrt().to(x.dtype) * w)
+
+
+def _fused_rms(x: Tensor, w: Tensor) -> Tensor:
+    """_rms as PyTorch's one kernel (in float32 within; the same values to float rounding)."""
+    return F.rms_norm(x, (x.shape[-1],), w, 1e-6)
 
 
 def _hyper_table(dev: torch.device) -> Tensor:
@@ -83,9 +88,10 @@ def _combos(dt: torch.dtype, *tabs) -> Tensor:
 class _Block:
     """A pre-norm block's weights: the attention's projections and the SwiGLU's gate and up in one matrix each."""
 
-    def __init__(self, b, dt: torch.dtype) -> None:
+    def __init__(self, b, dt: torch.dtype, rms=_rms) -> None:
         w = lambda t: t.to(dt).contiguous()                                                                     # noqa: E731
         a, f = b.attn, b.ffn
+        self.rms = rms
         self.h, self.dh, self.d = a.heads, a.dh, a.q.weight.shape[1]
         self.nq, self.nf = w(b.norm_q.weight), w(b.norm_ffn.weight)
         self.nkv = None if b.norm_kv is None else w(b.norm_kv.weight)
@@ -112,12 +118,12 @@ class _Block:
     def _rest(self, x: Tensor, q: Tensor, k: Tensor, v: Tensor, bias: Tensor | None) -> Tensor:
         a = F.scaled_dot_product_attention(q, k, v, attn_mask=bias)
         x = x + F.linear(self._see("out", a.transpose(1, 2).reshape(x.shape)), self.out)
-        g, u = F.linear(self._see("gu", _rms(x, self.nf)), self.gu).chunk(2, -1)
+        g, u = F.linear(self._see("gu", self.rms(x, self.nf)), self.gu).chunk(2, -1)
         return x + F.linear(self._see("down", F.silu(g) * u), self.down)
 
     def self_att(self, x: Tensor, bias: Tensor, nq: int = 0) -> Tensor:
         """The block over x; nq > 0: only the first nq tokens' output."""
-        h = self._see("q", _rms(x, self.nq))
+        h = self._see("q", self.rms(x, self.nq))
         if nq:
             (q,), (k, v) = self._split(F.linear(h[:, :nq], self.q), 1), self._split(F.linear(h, self.kv), 2)
             return self._rest(x[:, :nq], q, k, v, bias[:, :, :nq])
@@ -126,8 +132,8 @@ class _Block:
     def cross(self, x: Tensor, kv: Tensor, bias: Tensor) -> Tensor:
         """x over the second set kv."""
         (q,), (k, v) = (
-            self._split(F.linear(self._see("q", _rms(x, self.nq)), self.q), 1),
-            self._split(F.linear(self._see("kv", _rms(kv, self.nkv)), self.kv), 2),
+            self._split(F.linear(self._see("q", self.rms(x, self.nq)), self.q), 1),
+            self._split(F.linear(self._see("kv", self.rms(kv, self.nkv)), self.kv), 2),
         )
         return self._rest(x, q, k, v, bias)
 
@@ -135,8 +141,9 @@ class _Block:
 class _Film:
     """FiLM's scale and shift per seat token."""
 
-    def __init__(self, f, dt: torch.dtype) -> None:
+    def __init__(self, f, dt: torch.dtype, rms=_rms) -> None:
         w = lambda t: t.to(dt)  # noqa: E731
+        self.rms = rms
         self.n, self.w, self.b = (
             w(f.norm.weight),
             w(torch.cat([f.gamma.weight, f.beta.weight])),
@@ -145,7 +152,7 @@ class _Film:
 
     def __call__(self, cells: Tensor, seats: Tensor, at: Tensor) -> Tensor:
         """cells (M, N, d), seats (M, 4, d), at (M, N, 1) each cell's seat."""
-        s = F.linear(_rms(seats, self.n), self.w, self.b)
+        s = F.linear(self.rms(seats, self.n), self.w, self.b)
         s = (
             (at == torch.arange(SEATS, device=at.device)).to(s.dtype) @ s
             if torch.is_grad_enabled()
@@ -158,9 +165,12 @@ class _Film:
 class FastPolicy:
     """See the module docstring."""
 
-    def __init__(self, m, dt: torch.dtype = torch.bfloat16, slots: int = 256, grad: bool = False) -> None:
-        """grad: the weights stay float32 functions of m's parameters (differentiable)."""
+    def __init__(self, m, dt: torch.dtype = torch.bfloat16, slots: int = 256, grad: bool = False,
+                 fused: bool = False) -> None:
+        """grad: the weights stay float32 functions of m's parameters (differentiable); fused: RMSNorm as PyTorch's
+        one kernel (`_fused_rms`: fewer kernels, other float rounding) instead of `_rms`'s steps."""
         rd, dev = m.rd, m.norm.weight.device
+        self.rms = rms = _fused_rms if fused else _rms
         self.m, self.rd, self.dt, self.dev = m, rd, dt, dev
         self.d, self.dr, self.H, self.dh, self.dl, self.dp = m.norm.weight.shape[0], rd.d, rd.H, rd.dh, rd.dl, rd.dp
         if grad:
@@ -195,10 +205,10 @@ class FastPolicy:
                 tc = torch.cat([tc, torch.full_like(tc[:1], NEG), torch.zeros_like(tc[:1])])
                 self.layers.append(
                     dict(
-                        film=_Film(L.film, dt),
-                        cell=None if L.cell_read is None else _Block(L.cell_read, dt),
-                        tok=_Block(L.token_read, dt),
-                        mix=_Block(L.seat_mix, dt),
+                        film=_Film(L.film, dt, rms),
+                        cell=None if L.cell_read is None else _Block(L.cell_read, dt, rms),
+                        tok=_Block(L.token_read, dt, rms),
+                        mix=_Block(L.seat_mix, dt, rms),
                         # codes, H, 136
                         ck=None if L.cell_read is None else w(L.cell_read_bias.table()[ck_idx].transpose(1, 2)),
                         tc=w(tc.transpose(1, 2)),
@@ -206,7 +216,7 @@ class FastPolicy:
                     )
                 )
             self.n_tc = len(tc_idx)
-            self.film0, self.null = _Film(rd.film0, dt), w(rd.null)
+            self.film0, self.null = _Film(rd.film0, dt, rms), w(rd.null)
             self.kclass = kind_class(kidx)
             # by kind + 1 (an empty cell: kind 0's)
             self.f_class = w(rd.f_class.weight[torch.cat([self.kclass[:1], self.kclass])])
@@ -269,14 +279,14 @@ class FastPolicy:
             self.kind_emb = w(m.kind_emb(m.kind_cls))
             self.glob_w, self.glob_b = w(m.glob_in.weight), w(m.glob_in.bias)
             self.hand = [
-                [_Block(b, dt), w(r(m.rel35).permute(2, 0, 1)[None]), w(x.weight)]
+                [_Block(b, dt, rms), w(r(m.rel35).permute(2, 0, 1)[None]), w(x.weight)]
                 for b, r, x in zip(m.hand_blocks, m.hand_rel, m.hand_data)
             ]
             self.ro_kind, self.ro_kind_b, self.ro_seat, self.ro_seat_b, self.seat5 = (w(x) for x in (
                 m.ro_kind.weight, m.ro_kind.bias, m.ro_seat.weight, m.ro_seat.bias, m.seat5.weight))
             self.blocks = [
                 [
-                    _Block(b, dt),
+                    _Block(b, dt, rms),
                     w((m.t_rel[r](m.rel175) + m.t_seat[r](m.seat175) + m.t_pair[r](m.pair175)).permute(2, 0, 1)[None]),
                 ]
                 for r, b in enumerate(m.blocks)
@@ -329,19 +339,13 @@ class FastPolicy:
         for a, b in ((self.P, f.P), (self.K, f.K), (self.V, f.V), (self.R, f.R)):
             a[:f.slots] = b[:f.slots]
 
-    def start(self, x: dict) -> None:
-        """The players' state at the start of the kyoku for the games' rows c_fresh."""
-        if len(x["c_fresh"]):
-            fi = x["c_fresh"].long()
-            self.P[x["c_slots"].long()[fi]] = self.rd.start(x["ctx"][fi].long()).float()
-
     def rel(self, q: Tensor, k: Tensor) -> Tensor:
         """layers.rel with its table on the GPU (a CUDA graph takes nothing from the host)."""
         return torch.where((q < 0) | (k < 0), EMPTY, self.tiles[q.clamp(min=0), k.clamp(min=0)])
 
-    def event(self, x: dict, e: Tensor, sl: Tensor, N: int) -> None:
-        """One event each for the games in the slots sl (C,): the items e (C,) of the batch's `e_*` arrays; N: river
-        cells looked at."""
+    def event(self, x: dict, e: Tensor | slice, sl: Tensor, N: int) -> None:
+        """One event each for the games in the slots sl (C,): the items e (C indices, or a slice) of the batch's `e_*`
+        arrays; N: river cells looked at."""
         rd, dt, seats, dev = self.rd, self.dt, self.seats, self.dev
         C, u = sl.shape[0], x["e_row"][e].long()
         ctx, ev = x["ctx"][u].long(), x["e_win"][e].long()
@@ -546,7 +550,7 @@ class FastPolicy:
             )
             z = L["mix"].self_att(z, L["mixb"]).view(M, SEATS, TILES + 1, self.dr)
             kinds, seat = z[:, :, :TILES].reshape(M, KT, self.dr), z[:, :, TILES]
-        return _rms(kinds, self.knorm).view(M, SEATS, TILES, self.dr), _rms(seat, self.snorm)
+        return self.rms(kinds, self.knorm).view(M, SEATS, TILES, self.dr), self.rms(seat, self.snorm)
 
     def wall(self, x: dict, kinds: Tensor) -> Tensor:
         """(M, 34) float32 the expected copies in the wall (a constant for the gradients, as in the policy)."""
@@ -564,11 +568,7 @@ class FastPolicy:
     def _trans(self, rows: Tensor, base: Tensor) -> Tensor:
         iw, ib, _, n1, w1, b1, w2, b2, n2 = self.tr
         x = F.linear(rows.to(self.dt), iw, ib) + base
-        return _rms(x + F.linear(F.gelu(F.linear(_rms(x, n1), w1, b1)), w2, b2), n2)
-
-    def river(self, x: dict) -> int:
-        """The cells to look at for x's rows."""
-        return min(NMAX, max(CELL_STEP, -(-int(x["n_max"]) // CELL_STEP) * CELL_STEP))
+        return self.rms(x + F.linear(F.gelu(F.linear(self.rms(x, n1), w1, b1)), w2, b2), n2)
 
     def main(self, x: dict, N: int) -> tuple[Tensor, Tensor, Tensor, Tensor]:
         """Everything but the calls: the logits of discards, riichi, kans and the five others (M, 113), and what the
@@ -635,7 +635,7 @@ class FastPolicy:
     def heads(self, z: Tensor, rows: Tensor) -> tuple[Tensor, Tensor, Tensor]:
         """The logits without the calls (M, 113), the hand's normed tokens and the global token from the blocks' output
         (M, 35.., d)."""
-        tn = _rms(z, self.norm)
+        tn = self.rms(z, self.norm)
         tile, g = tn[:, :TILES], tn[:, TILES]
         br = F.linear(self._trans(rows, self.slots_of @ tile + self.tr[2][0]), self.br_w, self.br_b).float()
         return (
@@ -684,12 +684,6 @@ class FastPolicy:
             .squeeze(-1)
             .float()
         )
-
-    def logits(self, x: dict) -> Tensor:
-        """(M, 121) float32 logits, illegal actions at NEG."""
-        lg, tile, g, ew = self.main(x, self.river(x))
-        c = self.calls(x, tile, g, ew) if len(x["t_dec"]) else lg.new_zeros(len(lg), 8)
-        return torch.cat([lg, c], 1).masked_fill(~x["legal"].bool(), NEG)
 
 
 ROW_KEYS = (
@@ -740,8 +734,8 @@ def take(x: dict, i: Tensor) -> dict:
 
 
 def flat_events(x: dict) -> dict:
-    """The arrays with PxrPlayer's (L, U) event windows `w_*` / `c_win` as one row per event `e_*`, all rows' first
-    events first."""
+    """The Python feature code's arrays (the tests' reference) with their (L, U) event windows `w_*` / `c_win` as one
+    row per event `e_*`, all rows' first events first."""
     x = dict(x)
     L = x["c_win"].shape[1]
     e, u = (torch.arange(L, device=x["c_len"].device)[:, None] < x["c_len"]).nonzero(as_tuple=True)

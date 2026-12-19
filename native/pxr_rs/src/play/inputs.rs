@@ -1,4 +1,5 @@
-//! One decision's arrays (pxr_mahjong.features.decision and .batch), from riichienv's state and the kyoku's events.
+//! One decision's arrays (pxr_mahjong.features.decision and .batch), from what the seat sees of the game (`Board`:
+//! riichienv's state, or a seat's view fed by its mjai events) and the kyoku's events.
 
 use std::cell::RefCell;
 
@@ -36,9 +37,77 @@ thread_local! {
 
 type MeldTiles = Vec<(MeldKind, Vec<(u8, bool)>)>;
 
+/// What a decision's arrays read of the game besides the kyoku's events: the deciding seat's own tiles and what every
+/// seat sees.  Tiles are 136 ids, of which only the kind and whether it is a red five count.
+pub trait Board {
+    /// A seat's concealed tiles (only the deciding seat's are read).
+    fn hand(&self, seat: usize) -> &[u8];
+    fn melds(&self, seat: usize) -> &[Meld];
+    fn discards(&self, seat: usize) -> &[u8];
+    /// The tile just drawn by the seat to act, if any.
+    fn drawn(&self) -> Option<u8>;
+    fn score(&self, seat: usize) -> i32;
+    fn oya(&self) -> u8;
+    fn round_wind(&self) -> u8;
+    fn honba(&self) -> u8;
+    /// The riichi sticks on the table.
+    fn sticks(&self) -> u32;
+    /// The dora indicators.
+    fn doras(&self) -> &[u8];
+    /// The live wall's tiles left.
+    fn live(&self) -> u8;
+}
+
+impl Board for GameState {
+    #[inline]
+    fn hand(&self, seat: usize) -> &[u8] {
+        &self.players[seat].hand
+    }
+    #[inline]
+    fn melds(&self, seat: usize) -> &[Meld] {
+        &self.players[seat].melds
+    }
+    #[inline]
+    fn discards(&self, seat: usize) -> &[u8] {
+        &self.players[seat].discards
+    }
+    #[inline]
+    fn drawn(&self) -> Option<u8> {
+        self.drawn_tile
+    }
+    #[inline]
+    fn score(&self, seat: usize) -> i32 {
+        self.players[seat].score
+    }
+    #[inline]
+    fn oya(&self) -> u8 {
+        self.oya
+    }
+    #[inline]
+    fn round_wind(&self) -> u8 {
+        self.round_wind
+    }
+    #[inline]
+    fn honba(&self) -> u8 {
+        self.honba
+    }
+    #[inline]
+    fn sticks(&self) -> u32 {
+        self.riichi_sticks
+    }
+    #[inline]
+    fn doras(&self) -> &[u8] {
+        &self.wall.dora_indicators
+    }
+    #[inline]
+    fn live(&self) -> u8 {
+        self.wall.drawable_count
+    }
+}
+
 /// The seat's view of one decision.
-pub struct View<'a> {
-    st: &'a GameState,
+pub struct View<'a, B: Board = GameState> {
+    st: &'a B,
     k: &'a Kyoku,
     seat: usize,
     mask: u128,
@@ -119,21 +188,15 @@ fn is_call(c: &Cand) -> bool {
     c.code == C_CHI || c.code == C_PON
 }
 
-impl<'a> View<'a> {
+impl<'a, B: Board> View<'a, B> {
     /// The decision of `seat` over the legal actions `legal` (`mask`: their indices).
-    pub fn new(
-        st: &'a GameState,
-        k: &'a Kyoku,
-        seat: usize,
-        legal: &[Action],
-        mask: u128,
-    ) -> Self {
-        let p = &st.players[seat];
+    pub fn new(st: &'a B, k: &'a Kyoku, seat: usize, legal: &[Action], mask: u128) -> Self {
+        let own = st.hand(seat);
         let reaction = mask >> PASS & 1 != 0;
-        let hand = counts_of(&p.hand);
-        let reds = std::array::from_fn(|i| p.hand.contains(&(4 * FIVES[i] as u8)));
-        let melds = p
-            .melds
+        let hand = counts_of(own);
+        let reds = std::array::from_fn(|i| own.contains(&(4 * FIVES[i] as u8)));
+        let melds = st
+            .melds(seat)
             .iter()
             .map(|m| {
                 let kind = meld_kind(m.meld_type as u8).expect("a meld type");
@@ -169,10 +232,15 @@ impl<'a> View<'a> {
             melds,
             unseen: std::array::from_fn(|i| 4 - (k.vis[i] + hand[i]).min(4)),
             red_seen: std::array::from_fn(|i| reds[i] || k.red_seen[i]),
-            round: st.round_wind,
-            wind: (seat as u8 + 4 - st.oya) % 4,
+            round: st.round_wind(),
+            wind: (seat as u8 + 4 - st.oya()) % 4,
             cands,
         }
+    }
+
+    /// The deciding seat.
+    pub fn seat(&self) -> usize {
+        self.seat
     }
 
     /// The decision's rows of the `t_*` arrays: the discards after each chi and pon.
@@ -199,11 +267,11 @@ impl<'a> View<'a> {
     ) -> Result<(), String> {
         let (st, k, seat) = (self.st, self.k, self.seat);
         let sets = 4 - self.melds.len();
-        let river = st.players[seat]
-            .discards
+        let river = st
+            .discards(seat)
             .iter()
             .fold(0u64, |a, &d| a | 1 << (d / 4));
-        let drawn = if self.reaction { None } else { st.drawn_tile };
+        let drawn = if self.reaction { None } else { st.drawn() };
         let unseen_f = self.unseen.map(f64::from);
         let root = Root {
             hand: self.hand,
@@ -223,8 +291,7 @@ impl<'a> View<'a> {
         let f = features(&root)?;
         // the hand-value rows
         let mut dora = [0u8; 34];
-        st.wall
-            .dora_indicators
+        st.doras()
             .iter()
             .for_each(|&i| dora[usize::from(dora_kind(i / 4))] += 1);
         let dora_f = dora.map(f64::from);
@@ -272,7 +339,7 @@ impl<'a> View<'a> {
             out.at(b::OWN, m).copy_from_slice(&self.hand);
             let vis = out.at(b::VIS, m);
             (0..34).for_each(|i| vis[i] = k.vis[i].min(4));
-            out.at(b::LIVE, m)[0] = st.wall.drawable_count;
+            out.at(b::LIVE, m)[0] = st.live();
             out.at(b::DRAWN, m)[0] = drawn.map_or(-1, |d| (d / 4) as i8);
             out.at(b::DKIND, m)[0] = match (self.reaction, k.last) {
                 (true, KAKAN | ANKAN) => 3,
@@ -320,8 +387,8 @@ impl<'a> View<'a> {
                         bits(mk).for_each(|j| rel[4 * (34 * i + j) + c] = 1);
                     }
                 }
-                let melds = st.players[seat].melds.clone();
-                let scorer = Scorer::new(melds, &st.wall.dora_indicators, (self.wind, self.round));
+                let melds = st.melds(seat).to_vec();
+                let scorer = Scorer::new(melds, st.doras(), (self.wind, self.round));
                 scorer.slots(
                     &self.hand,
                     &self.reds,
@@ -398,7 +465,7 @@ impl<'a> View<'a> {
         if let Some(d) = drawn {
             x[F * usize::from(d / 4) + 8 + usize::from(red_of(d).is_some())] = 1.0;
         }
-        for &d in &self.st.players[self.seat].discards {
+        for &d in self.st.discards(self.seat) {
             let red = red_of(d).is_some();
             x[F * usize::from(d / 4) + 10 + usize::from(red)] += if red { 1.0 } else { 0.25 };
         }
@@ -414,8 +481,8 @@ impl<'a> View<'a> {
     /// As `write`.
     unsafe fn globals(&self, out: &Out, m: usize, f: &Features, target: Option<(usize, bool)>) {
         let (st, k, seat) = (self.st, self.k, self.seat);
-        let score = |j: usize| st.players[(seat + j) % 4].score as f32;
-        let dealer = (usize::from(st.oya) + 4 - seat) % 4;
+        let score = |j: usize| st.score((seat + j) % 4) as f32;
+        let dealer = (usize::from(st.oya()) + 4 - seat) % 4;
         let furiten = self.reaction && f.shanten_now == 0 && {
             let mut since = k.since[seat];
             if let (super::sched::DAHAI, Some(t)) = (k.last, k.target) {
@@ -423,18 +490,18 @@ impl<'a> View<'a> {
             }
             bits(f.eff_now).any(|j| since[j] > 0)
         };
-        let (round, kyoku) = (usize::from(st.round_wind), usize::from(st.oya) + 1);
+        let (round, kyoku) = (usize::from(st.round_wind()), usize::from(st.oya()) + 1);
         let flag = |x: bool| f32::from(u8::from(x));
         let (g, seats) = unsafe { (out.at(b::GLOB_PRE, m), out.at(b::SEAT5, m)) };
         g.fill(0.0);
         g[round.min(3)] = 1.0;
         g[4 + kyoku - 1] = 1.0;
-        g[8] = f32::from(st.honba) / 4.0;
-        g[9] = st.riichi_sticks as f32 / 4.0;
+        g[8] = f32::from(st.honba()) / 4.0;
+        g[9] = st.sticks() as f32 / 4.0;
         g[10 + usize::from(self.wind)] = 1.0;
         g[14 + dealer] = 1.0;
-        g[18] = f32::from(st.wall.drawable_count) / 70.0;
-        g[19] = st.players[seat].discards.len() as f32 / 24.0;
+        g[18] = f32::from(st.live()) / 70.0;
+        g[19] = st.discards(seat).len() as f32 / 24.0;
         g[20] = (score(0) - 25000.0) / 10000.0;
         g[21] = flag(furiten);
         g[22] = flag(round >= 1);
@@ -527,10 +594,9 @@ impl<'a> View<'a> {
                 t += 1;
             }
             if bits(slots).any(|s| f.shanten_after[s] == 0) {
-                let mut ms = self.st.players[self.seat].melds.clone();
+                let mut ms = self.st.melds(self.seat).to_vec();
                 ms.push(called_meld(&melds[melds.len() - 1]));
-                let scorer =
-                    Scorer::new(ms, &self.st.wall.dora_indicators, (self.wind, self.round));
+                let scorer = Scorer::new(ms, self.st.doras(), (self.wind, self.round));
                 scorer.slots(&h11, &reds, &f, &self.unseen, false, false, |s, cols| {
                     let i = t0 + (slots & ((1 << s) - 1)).count_ones() as usize;
                     let x = unsafe { out.at(b::T_ROWS, i) };
@@ -566,8 +632,8 @@ impl<'a> View<'a> {
         if f.shanten_now > 1 || k.reach[seat] {
             return;
         }
-        let p = &st.players[seat];
-        let drawable = i32::from(st.wall.drawable_count);
+        let (discards, melds) = (st.discards(seat), st.melds(seat));
+        let drawable = i32::from(st.live());
         debug_assert!(drawable <= LIVE_WALL);
         let pool = drawable - (seat as i32 - prev as i32).rem_euclid(4);
         let menzen = !k.opened[seat];
@@ -579,20 +645,19 @@ impl<'a> View<'a> {
             draws_left: pool.div_euclid(4).max(0) as usize,
             own_turn: !self.reaction,
             last_draw_is_haitei: pool >= 0 && pool % 4 == 0,
-            double_riichi_possible: !self.reaction && p.discards.is_empty() && k.calls == [0; 4],
-            riichi_when_tenpai: menzen && p.score >= 1000 && drawable >= 4,
+            double_riichi_possible: !self.reaction && discards.is_empty() && k.calls == [0; 4],
+            riichi_when_tenpai: menzen && st.score(seat) >= 1000 && drawable >= 4,
             is_menzen: menzen,
             player_wind: 27 + self.wind,
             round_wind: 27 + self.round,
-            dora_indicators: st.wall.dora_indicators.iter().map(|&i| i / 4).collect(),
+            dora_indicators: st.doras().iter().map(|&i| i / 4).collect(),
             meld_dora_han: self
                 .melds
                 .iter()
                 .flat_map(|(_, t)| t)
                 .map(|&(t, red)| u32::from(dora[usize::from(t)]) + u32::from(red))
                 .sum(),
-            melds: p
-                .melds
+            melds: melds
                 .iter()
                 .map(|m| {
                     (

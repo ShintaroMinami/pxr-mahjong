@@ -28,7 +28,7 @@ class MyBot:
     def act_batch(self, decisions):
         return [d.obs.legal_actions()[0] for d in decisions]   # pick one legal action per decision
 
-r = run_match(lineup(MyBot(), pxr.load(), "2v2"), walls=100)
+r = run_match(lineup(MyBot(), pxr.load(), "2v2"), walls=100, wall_seed=7)
 print(r.table())   # each side's average rank and points, with standard errors
 ```
 
@@ -37,7 +37,9 @@ print(r.table())   # each side's average rank and points, with standard errors
   [`Observation`](https://github.com/smly/RiichiEnv#observation); `d.kyoku_events` holds the kyoku's mjai events.
 - A bot that answers in mjai can return `d.obs.select_action_from_mjai(reply)`.
 - `"2v2"` seats your bot and pxr alternately; `"1v3"` puts your bot against three pxr. In 2v2, 100 walls make 200
-  hanchan; every run uses the same walls.
+  hanchan.
+- `wall_seed` picks the walls: the same seed gives the same walls. Without it, every run plays yamawake's standard
+  walls.
 
 ## Use pxr in your own game environment
 
@@ -50,13 +52,13 @@ from riichienv.agents import RandomAgent
 
 import pxr_mahjong as pxr
 
-env = RiichiEnv(game_mode="4p-red-half", rule=GameRule.default_tenhou())
 players = [pxr.load()] + [RandomAgent() for _ in range(3)]   # your bot in place of RandomAgent
-
-obs = env.reset()
-while not env.done():
-    obs = env.step({seat: players[seat].act(o) for seat, o in obs.items()})
-print(env.scores(), env.ranks())
+for seed in range(20):                                         # 20 hanchan; seed: the walls
+    env = RiichiEnv(game_mode="4p-red-half", rule=GameRule.default_tenhou(), seed=seed)
+    obs = env.reset()
+    while not env.done():
+        obs = env.step({seat: players[seat].act(o) for seat, o in obs.items()})
+    print(env.ranks())
 ```
 
 - `act(obs)` returns one of `obs.legal_actions()`; `act_mjai(obs)` returns the same move in mjai form.
@@ -65,37 +67,23 @@ print(env.scores(), env.ranks())
 ## Weights and settings
 
 `pxr.load()` loads the published weights, downloaded the first time into `~/.cache/pxr-mahjong/models`. To use
-other weights, pass a registered name (`pxr.models()`) or the path to a `.pt` file: `pxr.load("<weights>")`.
+other weights, pass a registered name (`pxr.models()`) or the path to a `.pt` file: `pxr.load("<weights>")`. The
+settings below are keyword arguments, as in `pxr.load(device="cpu")`.
 
 | Setting | Meaning |
 |---|---|
 | `device` | `cuda`, `mps` or `cpu`. Default: a GPU if there is one, else the CPU |
 | `sample` | sample each action by the policy's probabilities instead of playing the likeliest one |
-| `seed` | the sampling's seed |
+| `seed` | the seed of `sample`'s draws (not of the walls) |
+| `threads` | CPU threads (default: chosen from the number of decisions at hand and the CPUs available) |
 
 ## From the command line
 
 Installing pxr-mahjong makes pxr a yamawake player, `pxr[:<weights>][:KEY=VALUE...]` with the settings above as KEY:
 
 ```sh
-yamawake-arena --mode 2v2 --players pxr rulebot --walls 10
+yamawake-arena --mode 2v2 --players pxr rulebot --walls 10 --wall-seed 7
 ```
-
-## pxr against pxr on a GPU
-
-`duel` plays two policies against each other in 2v2, playing many games at once on the GPU, and returns A's mean
-rank and points with their standard errors:
-
-```python
-pxr.duel("<weights>", "<other weights>", walls=1000)
-```
-
-Its CUDA kernels need Linux, an NVIDIA GPU of the Ampere generation or newer, and a CUDA toolkit (`nvcc`; 12.x, 12.8
-or later for RTX 50 GPUs); the first run builds them (about 40 s). Without them it runs on plain PyTorch.
-
-## Development
-
-Clone the repository and run `uv sync`; `uv run pytest` runs the tests.
 
 ## License
 

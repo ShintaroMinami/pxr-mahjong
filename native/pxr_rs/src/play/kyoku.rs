@@ -1,4 +1,5 @@
-//! A kyoku's public events and what follows from them, read off riichienv's state after each step (no logs).
+//! A kyoku's public events and what follows from them, read off riichienv's state after each step (no logs), or fed
+//! one mjai event at a time (`seats`) through the same steps.
 
 use yamawake::riichienv_core::action::{Action, ActionType, Phase};
 use yamawake::riichienv_core::state::GameState;
@@ -74,16 +75,22 @@ pub struct Kyoku {
 impl Kyoku {
     /// The kyoku just dealt in `st`.
     pub fn new(st: &GameState) -> Self {
+        let scores = std::array::from_fn(|i| st.players[i].score);
         let marker = st.wall.dora_indicators[0];
+        Self::start(st.round_wind, st.oya, st.honba, st.riichi_sticks, scores, marker)
+    }
+
+    /// A kyoku dealt with these round wind, dealer, honba, riichi sticks and scores; `marker`: the dora indicator.
+    pub fn start(round: u8, oya: u8, honba: u8, sticks: u32, scores: [i32; 4], marker: u8) -> Self {
         let mut ctx = [0i32; 10];
         ctx[..5].copy_from_slice(&[
-            i32::from(st.round_wind),
-            i32::from(st.oya) + 1,
-            i32::from(st.honba),
-            st.riichi_sticks as i32,
-            i32::from(st.oya),
+            i32::from(round),
+            i32::from(oya) + 1,
+            i32::from(honba),
+            sticks as i32,
+            i32::from(oya),
         ]);
-        (0..4).for_each(|i| ctx[5 + i] = st.players[i].score);
+        ctx[5..9].copy_from_slice(&scores);
         ctx[9] = i32::from(marker / 4);
         let mut k = Kyoku {
             ctx,
@@ -99,7 +106,7 @@ impl Kyoku {
             sched: Sched::new(marker / 4),
             stepped: 0,
         };
-        k.ev.push([START, st.oya as i8, -1, 0, 0, -1, -1, -1, -1]);
+        k.ev.push([START, oya as i8, -1, 0, 0, -1, -1, -1, -1]);
         k.see(marker);
         k
     }
@@ -133,7 +140,8 @@ impl Kyoku {
         self.last = typ;
     }
 
-    fn dahai(&mut self, a: usize, id: u8, tsumogiri: bool) {
+    /// Seat `a` discards `id`.
+    pub fn dahai(&mut self, a: usize, id: u8, tsumogiri: bool) {
         self.push(DAHAI, a as i8, Some(id), tsumogiri, -1, &[]);
         self.see(id);
         let k = usize::from(id / 4);
@@ -161,8 +169,32 @@ impl Kyoku {
         });
     }
 
+    /// Seat `a` declares riichi.
+    pub fn declare(&mut self, a: usize) {
+        self.push(REACH, a as i8, None, false, -1, &[]);
+        self.reach[a] = true;
+    }
+
+    /// Seat `a` adds `tile` to its pon (`used`: the action's consumed tiles).
+    pub fn kakan(&mut self, a: usize, tile: u8, used: &[u8]) {
+        self.push(KAKAN, a as i8, Some(tile), false, -1, used);
+        self.see(tile);
+        self.kan_target(a, tile);
+    }
+
+    /// A dora indicator turned over.
+    pub fn dora(&mut self, t: u8) {
+        self.push(DORA, -1, Some(t), false, -1, &[]);
+        self.see(t);
+    }
+
+    /// A seat has drawn.
+    pub fn drew(&mut self) {
+        self.last = 0;
+    }
+
     /// A meld just made by seat `a`.
-    fn meld(&mut self, a: usize, m: &Meld) {
+    pub fn meld(&mut self, a: usize, m: &Meld) {
         let seat = a as i8;
         self.calls[a] += 1;
         if m.meld_type == MeldType::Ankan {
@@ -190,8 +222,7 @@ impl Kyoku {
 
     fn doras(&mut self, st: &GameState, from: usize) {
         for &t in &st.wall.dora_indicators[from..] {
-            self.push(DORA, -1, Some(t), false, -1, &[]);
-            self.see(t);
+            self.dora(t);
         }
     }
 
@@ -208,14 +239,9 @@ impl Kyoku {
                     self.doras(st, before.doras);
                     self.dahai(p, tile, before.drawn == Some(tile));
                 }
-                ActionType::Riichi => {
-                    self.push(REACH, p as i8, None, false, -1, &[]);
-                    self.reach[p] = true;
-                }
+                ActionType::Riichi => self.declare(p),
                 ActionType::Kakan => {
-                    self.push(KAKAN, p as i8, Some(tile), false, -1, &a.consume_tiles);
-                    self.see(tile);
-                    self.kan_target(p, tile);
+                    self.kakan(p, tile, &a.consume_tiles);
                     self.doras(st, before.doras);
                 }
                 _ => self.new_meld(before, st),
@@ -224,7 +250,7 @@ impl Kyoku {
             self.new_meld(before, st);
         }
         if st.wall.drawable_count < before.live {
-            self.last = 0;
+            self.drew();
         }
     }
 

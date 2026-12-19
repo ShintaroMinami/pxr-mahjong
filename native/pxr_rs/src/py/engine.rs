@@ -7,7 +7,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
 use crate::play::batch::{Layout, Sizes};
-use crate::play::engine::Engine;
+use crate::play::engine::{Counts, Engine};
 use crate::play::game::Walls;
 use crate::play::plug::Plug;
 
@@ -25,8 +25,38 @@ pub type Room = (usize, usize, usize, usize);
 /// events of a game row.
 pub type Got = (Room, usize, usize);
 
-fn layout((m, u, e, t): Room) -> Layout {
+/// The layout of a buffer with this room.
+pub fn layout((m, u, e, t): Room) -> Layout {
     Layout::new(Sizes { m, u, e, t })
+}
+
+/// The address of a buffer laid out by `l`, checked: writable, contiguous, as large as the layout and aligned to 4.
+///
+/// # Errors
+/// Any of these fails.
+pub fn base_of(buffer: &PyBuffer<u8>, l: &Layout) -> PyResult<usize> {
+    if buffer.readonly() || !buffer.is_c_contiguous() || buffer.len_bytes() < l.bytes {
+        return Err(PyValueError::new_err(format!(
+            "a writable contiguous buffer of {} bytes is needed",
+            l.bytes
+        )));
+    }
+    let base = buffer.buf_ptr() as usize;
+    if base % 4 != 0 {
+        return Err(PyValueError::new_err(
+            "the buffer must be aligned to 4 bytes",
+        ));
+    }
+    Ok(base)
+}
+
+/// A batch's counts as `collect` gives them.
+pub fn got(c: Counts) -> Got {
+    (
+        (c.sizes.m, c.sizes.u, c.sizes.e, c.sizes.t),
+        c.fresh,
+        c.window,
+    )
 }
 
 /// int32 values as little-endian bytes.
@@ -71,29 +101,12 @@ pub fn collect<P: Plug>(
     room: Room,
 ) -> PyResult<Option<Got>> {
     let l = layout(room);
-    if buffer.readonly() || !buffer.is_c_contiguous() || buffer.len_bytes() < l.bytes {
-        return Err(PyValueError::new_err(format!(
-            "a writable contiguous buffer of {} bytes is needed",
-            l.bytes
-        )));
-    }
-    let base = buffer.buf_ptr() as usize;
-    if base % 4 != 0 {
-        return Err(PyValueError::new_err(
-            "the buffer must be aligned to 4 bytes",
-        ));
-    }
+    let base = base_of(buffer, &l)?;
     // `buffer` keeps the memory alive; the caller leaves it alone until the call returns.
     let c = py
         .detach(|| unsafe { e.collect(base as *mut u8, &l) })
         .map_err(PyRuntimeError::new_err)?;
-    Ok(c.map(|c| {
-        (
-            (c.sizes.m, c.sizes.u, c.sizes.e, c.sizes.t),
-            c.fresh,
-            c.window,
-        )
-    }))
+    Ok(c.map(got))
 }
 
 /// The last batch's decisions of seats played from outside: how many, and their lines (play::outside::request).

@@ -85,15 +85,13 @@ class Reader(nn.Module):
 
     STEP_INPUTS = ("qe", "pxe", "ne", "kve", "bias", "a", "valid", "at")     # _core's per-step inputs
 
-    def __init__(self, d: int, dl: int, dp: int, heads: int, layers: int, cr: bool, ffn_h: int,
-                 oracle: bool = False) -> None:
-        """oracle: an optional full-information read-out (every seat's hand and the copies nobody sees)."""
+    def __init__(self, d: int, dl: int, dp: int, heads: int, layers: int, cr: bool, ffn_h: int) -> None:
         super().__init__()
         # the construction order fixes the seeded initialization
         if not isinstance(ffn_h, int):
             raise TypeError(f"ffn_h must be an int (the SwiGLU's hidden width), not {ffn_h!r}")
         self.d, self.dl, self.dp, self.H, self.dh = d, dl, dp, heads, d // heads
-        self.cr, self.ffn_h, self.oracle = cr, ffn_h, oracle
+        self.cr, self.ffn_h = cr, ffn_h
         E = lambda n, m=d: nn.Embedding(n, m)  # noqa: E731
         # events (suit-agnostic)
         self.e_type = E(EVENT_TYPES - 1)                # the start event's row is appended below
@@ -153,9 +151,6 @@ class Reader(nn.Module):
         self.shan = nn.Sequential(nn.Linear(d, d), nn.GELU(), nn.Linear(d, SHANTEN))
         for lin in (self.shan[0], self.shan[2]):
             nn.init.normal_(lin.weight, std=0.02), nn.init.zeros_(lin.bias)
-        if oracle:
-            self.kind_hand, self.kind_wall = E(5), E(5)
-            nn.init.normal_(self.kind_hand.weight, std=0.02), nn.init.normal_(self.kind_wall.weight, std=0.02)
         e_type = E(EVENT_TYPES)                         # the start event (type 9)
         with torch.no_grad():
             e_type.weight[:EVENT_TYPES - 1] = self.e_type.weight
@@ -174,7 +169,7 @@ class Reader(nn.Module):
 
     @property
     def config(self) -> dict:
-        """The constructor's arguments except oracle."""
+        """The constructor's arguments."""
         return dict(d=self.d, dl=self.dl, dp=self.dp, heads=self.H, layers=len(self.layers), cr=self.cr,
                     ffn_h=self.ffn_h)
 
@@ -410,13 +405,11 @@ class Reader(nn.Module):
         st.update(R=R[b], ctx=ctx[b], ci=sc["ci"][b], kc=sc["kc"][b])
         return st
 
-    def read(self, st: dict, o: Tensor, own: Tensor, vis: Tensor, live: Tensor, drawn: Tensor, dkind: Tensor,
-             hand4: Tensor | None = None, wall: Tensor | None = None, kind_x: Tensor | None = None,
-             seat_x: Tensor | None = None) -> tuple[Tensor, Tensor]:
+    def read(self, st: dict, o: Tensor, own: Tensor, vis: Tensor, live: Tensor, drawn: Tensor,
+             dkind: Tensor) -> tuple[Tensor, Tensor]:
         """Normed kind tokens (M, 4, 34, d) and seat tokens (M, 4, d), seat 0 the observer o (M,).
 
-        own, vis: (M, 34); live, drawn, dkind: (M,); oracle only: hand4 (M, 4, 34), wall (M, 34); optional additions
-        before the layers: kind_x (M, 4, 34, d), seat_x (M, 4, d).
+        own, vis: (M, 34); live, drawn, dkind: (M,).
         """
         M, dev = o.shape[0], o.device
         N, d = st["R"].shape[1], self.d
@@ -440,17 +433,12 @@ class Reader(nn.Module):
         wind = (absn - ctx[:, 4:5]) % 4                                                       # (M, 4) seat winds
         kidx = torch.arange(TILES, device=dev)
         round_k = (kidx[None] == 27 + ctx[:, 0:1]).long()
-        mine = self.kind_wall(wall.clamp(0, 4)) if self.oracle else self.kind_own(own.clamp(0, 4))
-        table = (self.kind_public(vis.clamp(0, 4)) + mine + self.kind_dora(st["dora"].long())
-                 + self.kind_round(round_k) + self.kind_class(kind_class(kidx))
+        table = (self.kind_public(vis.clamp(0, 4)) + self.kind_own(own.clamp(0, 4))
+                 + self.kind_dora(st["dora"].long()) + self.kind_round(round_k) + self.kind_class(kind_class(kidx))
                  + self.kind_drawn((kidx[None] == drawn[:, None]).long()))                  # (M, 34, d)
         kinds = (self.kind_disc(disc.clamp(max=4)) + self.kind_meld(meld.clamp(max=4))
                  + self.kind_wind((kidx[None, None] == 27 + wind[..., None]).long()) + table[:, None]
                  + self.kind_seat.weight[None, :, None])
-        if self.oracle:
-            kinds = kinds + self.kind_hand(hand4.clamp(0, 4))
-        if kind_x is not None:
-            kinds = kinds + kind_x
         # seat tokens
         riichi = st["riichi"].gather(1, absn)
         mt = st["meld_t"].gather(1, absn[..., None].expand(M, 4, 6)).float()
@@ -469,8 +457,6 @@ class Reader(nn.Module):
                     + self.seat_id.weight[None] + mt @ self.meld_type.weight + mf @ self.meld_from.weight
                     + self.seat_score(((score - 25000).float() / 10000.0)[..., None]) + self.seat_rank(above.sum(2))
                     + rounds[:, None])
-        if seat_x is not None:
-            seat_tok = seat_tok + seat_x
         # the attention biases' relation indices
         seat_k = seats.repeat_interleave(TILES)
         kind_k = kidx.repeat(SEATS)

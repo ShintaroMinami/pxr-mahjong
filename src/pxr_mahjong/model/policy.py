@@ -92,16 +92,11 @@ class Policy(nn.Module):
         return InputSpec(self.wait_pts, self.dp_mode)
 
     # ----- the reader
-    def read_part(self, bt: dict, pre: tuple | None = None, loop: tuple | None = None) -> dict:
-        """The reader's losses, read-out tokens and predicted wall; pre / loop: event-loop states computed already."""
+    def read_part(self, bt: dict, pre: tuple | None = None) -> dict:
+        """The reader's losses, read-out tokens and predicted wall; pre: the event loop's states computed already."""
         rd, dev = self.rd, bt["rb"].device
-        if loop is not None:
-            sc, P, R, ctx, b0 = loop
-            rb = bt["rb"] + b0
-        else:
-            sc, P, R = rd.run(bt["ctx"], bt["ev"], bt.get("_sc")) if pre is None else pre
-            ctx, rb = bt["ctx"], bt["rb"]
-        rt, ro = bt["rt"], bt["ro"]
+        sc, P, R = rd.run(bt["ctx"], bt["ev"], bt.get("_sc")) if pre is None else pre
+        ctx, rb, rt, ro = bt["ctx"], bt["rb"], bt["rt"], bt["ro"]
         M = rb.shape[0]
         Mp = -(-M // self.pad_to) * self.pad_to
         g = torch.cat([torch.arange(M, device=dev), torch.full((Mp - M,), M - 1, device=dev)])
@@ -128,11 +123,6 @@ class Policy(nn.Module):
         if "dp_rows" not in bt or "dp_hand" not in bt:
             raise ValueError("the batch lacks dp_rows / dp_hand (features.batch.collate)")
         return bt["dp_rows"], bt["dp_hand"]
-
-    def logits(self, bt: dict, pre: tuple | None = None) -> tuple[Tensor, dict]:
-        """(M, 121) logits of a batch and the reader's outputs."""
-        rd = self.read_part(bt, pre)
-        return self.policy_part(bt, rd, *self.dp_columns(bt)), rd
 
     # ----- the policy
     def policy_part(self, bt: dict, rd: dict, dp_rows: Tensor, dp_hand: Tensor) -> Tensor:

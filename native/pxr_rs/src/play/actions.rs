@@ -66,8 +66,8 @@ pub fn counts_of(ids: &[u8]) -> Counts {
 
 /// The legal discard slots (bit s) after which the seat is tenpai, as yamawake's `is_tenpai` has it: a wait on the fifth copy of a kind held four
 /// times in the hand is none, one on a kind whose copies are partly in the seat's melds is.
-fn riichi_slots(p: &PlayerState, legal: &[Action]) -> u64 {
-    let hand = counts_of(&p.hand);
+fn riichi_slots(hand: &[u8], melds: usize, legal: &[Action]) -> u64 {
+    let hand = counts_of(hand);
     let (mut out, mut seen) = (0u64, 0u64);
     let tiles = legal
         .iter()
@@ -81,7 +81,7 @@ fn riichi_slots(p: &PlayerState, legal: &[Action]) -> u64 {
         seen |= 1 << s;
         let mut h = hand;
         h[k] -= 1;
-        let hs = HandShanten::new(&h, 4 - p.melds.len());
+        let hs = HandShanten::new(&h, 4 - melds);
         if hs.shanten() != 0 {
             continue;
         }
@@ -98,10 +98,18 @@ fn riichi_slots(p: &PlayerState, legal: &[Action]) -> u64 {
 /// # Errors
 /// An action the index space has no place for.
 pub fn mask_of(p: &PlayerState, legal: &[Action]) -> Result<u128, String> {
+    mask_for(&p.hand, p.melds.len(), legal)
+}
+
+/// `mask_of` for a seat with the tiles `hand` (136 ids) and `melds` melds.
+///
+/// # Errors
+/// As `mask_of`.
+pub fn mask_for(hand: &[u8], melds: usize, legal: &[Action]) -> Result<u128, String> {
     let mut m = 0u128;
     for a in legal {
         if a.action_type == ActionType::Riichi {
-            m |= u128::from(riichi_slots(p, legal)) << RIICHI0;
+            m |= u128::from(riichi_slots(hand, melds, legal)) << RIICHI0;
         } else {
             m |= 1 << index_of(a).ok_or_else(|| format!("no action index for {a:?}"))?;
         }
@@ -111,12 +119,18 @@ pub fn mask_of(p: &PlayerState, legal: &[Action]) -> Result<u128, String> {
 
 /// The legal discard of a slot, the drawn copy first.
 pub fn discard_of(legal: &[Action], slot: usize, drawn: Option<u8>) -> Option<&Action> {
+    discard_at(legal, slot, drawn).map(|k| &legal[k])
+}
+
+/// `discard_of`'s place in `legal`.
+pub fn discard_at(legal: &[Action], slot: usize, drawn: Option<u8>) -> Option<usize> {
     let picks = || {
-        legal.iter().filter(move |a| {
+        legal.iter().enumerate().filter(move |(_, a)| {
             a.action_type == ActionType::Discard && a.tile.is_some_and(|t| slot_of(t) == slot)
         })
     };
-    picks().find(|a| a.tile == drawn).or_else(|| picks().next())
+    let k = picks().find(|(_, a)| a.tile == drawn).or_else(|| picks().next());
+    k.map(|(k, _)| k)
 }
 
 /// The engine's action of index i and, for a riichi, the slot of the discard to play next.
@@ -128,16 +142,53 @@ pub fn env_action(
     i: usize,
     drawn: Option<u8>,
 ) -> Result<(Action, Option<u8>), String> {
+    pick(legal, i, drawn).map(|(k, then)| (legal[k].clone(), then))
+}
+
+/// `env_action`'s place in `legal`.
+///
+/// # Errors
+/// As `env_action`.
+pub fn pick(legal: &[Action], i: usize, drawn: Option<u8>) -> Result<(usize, Option<u8>), String> {
     let found = match i {
-        0..RIICHI0 => discard_of(legal, i, drawn),
-        RIICHI0..KAN0 => legal.iter().find(|a| a.action_type == ActionType::Riichi),
-        _ => legal.iter().find(|a| index_of(a) == Some(i)),
+        0..RIICHI0 => discard_at(legal, i, drawn),
+        RIICHI0..KAN0 => legal.iter().position(|a| a.action_type == ActionType::Riichi),
+        _ => legal.iter().position(|a| index_of(a) == Some(i)),
     };
-    let a = found.ok_or_else(|| format!("action {i} is not legal here: {legal:?}"))?;
-    Ok((
-        a.clone(),
-        (RIICHI0..KAN0).contains(&i).then(|| (i - RIICHI0) as u8),
-    ))
+    let k = found.ok_or_else(|| format!("action {i} is not legal here: {legal:?}"))?;
+    Ok((k, (RIICHI0..KAN0).contains(&i).then(|| (i - RIICHI0) as u8)))
+}
+
+/// What a seat plays without a choice, as its place in `legal`, else the mask of its legal actions (the order of
+/// PxrPlayer.act_batch): the discard of slot `riichi` after its riichi declaration, its only legal action, or the one
+/// index of the mask (none: the first action).  `hand`, `melds`: the seat's tiles (136 ids) and its melds; `drawn`:
+/// the tile it has just drawn.
+///
+/// # Errors
+/// An action the index space has no place for.
+pub fn forced(
+    legal: &[Action],
+    riichi: Option<u8>,
+    drawn: Option<u8>,
+    hand: &[u8],
+    melds: usize,
+) -> Result<Result<usize, u128>, String> {
+    if let Some(slot) = riichi
+        && let Some(k) = discard_at(legal, usize::from(slot), drawn)
+    {
+        return Ok(Ok(k));
+    }
+    if let [a] = legal
+        && a.action_type != ActionType::Riichi
+    {
+        return Ok(Ok(0));
+    }
+    let mask = mask_for(hand, melds, legal)?;
+    Ok(match mask.count_ones() {
+        0 => Ok(0),
+        1 => Ok(pick(legal, mask.trailing_zeros() as usize, drawn)?.0),
+        _ => Err(mask),
+    })
 }
 
 #[cfg(test)]
@@ -233,7 +284,7 @@ mod tests {
             let legal = st._get_legal_actions_internal(0);
             assert!(legal.iter().any(|a| a.action_type == ActionType::Riichi));
             let got: Vec<usize> = (0..37)
-                .filter(|s| riichi_slots(&st.players[0], &legal) >> s & 1 != 0)
+                .filter(|s| riichi_slots(&st.players[0].hand, st.players[0].melds.len(), &legal) >> s & 1 != 0)
                 .collect();
             st.step(&HashMap::from([(0, act(ActionType::Riichi, None, &[]))]));
             let mut after: Vec<usize> = st

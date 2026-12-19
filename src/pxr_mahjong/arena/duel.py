@@ -58,7 +58,8 @@ def main() -> None:
     ap.add_argument("--a", help="a registered model's name or a checkpoint's file (to play)")
     ap.add_argument("--b", help="the same, the other side (to play)")
     ap.add_argument("--walls", type=int, default=1000)
-    ap.add_argument("--base", type=int, help="the first wall's seed (by default the standard set's)")
+    ap.add_argument("--base", type=int, help="the first wall's id in a recorded set (by default the standard set)")
+    ap.add_argument("--wall-seed", type=int, help="play the walls of this seed instead (yamawake's seeded walls)")
     ap.add_argument("--flight", type=int, default=2000)
     ap.add_argument("--engines", type=int, default=3)
     ap.add_argument("--threads", type=int, default=3)
@@ -76,7 +77,9 @@ def main() -> None:
         ap.error("--a, --b and --save are needed to play")
     if a.save.exists():
         ap.error(f"{a.save} exists")
-    games = match_plan(["a", "b", "a", "b"], walls=a.walls, wall_base=a.base).games
+    if a.base is not None and a.wall_seed is not None:
+        ap.error("--base and --wall-seed exclude each other")
+    games = match_plan(["a", "b", "a", "b"], walls=a.walls, wall_base=a.base, wall_seed=a.wall_seed).games
     scores = play(a.a, a.b, games, a.flight, a.engines, a.threads, a.int8, a.compile)
     a.save.parent.mkdir(parents=True, exist_ok=True)
     is_a = np.array([g.seat_agent for g in games]) == 0

@@ -24,7 +24,7 @@ observation lane would play them:
         eng.apply(choose(buf.batch(n)))             # n.rows may be 0
 
 The arrays (little-endian; M = n.rows decisions, U = n.games game rows, E = n.events public events, T = n.trans discards
-after a call; everything beyond is left as it was).  They hold PxrPlayer's values in small types:
+after a call; everything beyond is left as it was).  They hold the feature code's values in small types:
 
     f4  rows (M,37,21)  dp_rows (M,37,56)  dp_hand (M,4)  own_static (M,34,19)  react (M,10,5)  react_hv (M,10,6)
         glob_pre (M,35)  seat5 (M,3,5)                                          features.decision, features.batch

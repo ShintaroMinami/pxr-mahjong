@@ -19,7 +19,7 @@ def _flag(v: Any) -> bool:
     raise ValueError(f"not a boolean: {v!r}")
 
 
-OPTIONS = {"device": str, "fast": _flag, "sample": _flag, "seed": int, "threads": int, "amp": str}
+OPTIONS = {"device": str, "sample": _flag, "seed": int, "threads": int}
 
 
 def parse(spec: str, **options: Any) -> tuple[str | None, dict]:

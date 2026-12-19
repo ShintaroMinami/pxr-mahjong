@@ -1,0 +1,315 @@
+"""The test-only reference: the policy's inputs as the Python feature code builds them (features.decision,
+features.batch, model.schedule) for the decisions of yamawake's observation lane, and the logits of model.policy.Policy
+on them (float32), the reader's event loop carried over between decisions.  The engine's arrays (test_engine) and
+model.fast / model.runner (test_fast, and the gradients' test of the training code) are checked against it.  Players
+play through play.seats and model.runner (play.player); this is for the checks only.
+
+    p = RefPlayer("ref", ckpt=<checkpoint>, device="cpu")       # an observation-lane player, greedy
+    stream_match([p] * 4, ...)                                  # subclasses keep the batches (_features, _carry)
+"""
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import numpy as np
+import torch
+
+from pxr_mahjong.features import batch as D
+from pxr_mahjong.features import decision as I
+from pxr_mahjong.features.events import TYPES, event_row, start_ctx
+from pxr_mahjong.game.actions import RIICHI0, discard_of, env_actions, index_of, riichi_discards_obs
+from pxr_mahjong.game.rules import RIICHI
+from pxr_mahjong.game.tiles import SLOT_KINDS, kind_red
+from pxr_mahjong.model import schedule
+
+if TYPE_CHECKING:
+    from yamawake.context import Decision
+
+CALLS = ("chi", "pon", "daiminkan", "ankan")
+NEWS = 192                  # carried steps per kyoku row (its public events and the start)
+EVICT = 500                 # decision batches without a game before its carried state is dropped
+
+
+class View:
+    """A seat's view of its game's current kyoku, updated with the events since its last decision."""
+
+    def __init__(self, seat: int, start: dict) -> None:
+        self.start, self.ctx = start, np.array(start_ctx(start), np.int64)
+        self.ev = np.zeros((128, 9), np.int64)
+        self.ev[0], self.m = (D.START, start["oya"], -1, 0, 0, -1, -1, -1, -1), 1
+        self.vis, self.melds, self.draws, self.reach = np.zeros(34, np.int64), np.zeros(4, np.int64), 0, set()
+        self.seat, self.since = seat, np.zeros(34, np.int64)    # others' discards since the seat's last one
+        self.vis[self.ctx[-1]] += 1
+        self.track = I.SeatTracker(seat)
+        self.track.feed(start)
+        self.n, self.last, self.tick = 1, start, 0
+
+    def follows(self, evs: list[dict]) -> bool:
+        """Whether evs continue the events absorbed so far."""
+        n = self.n
+        return (evs[0] is self.start or evs[0] == self.start) and len(evs) >= n and (
+            evs[n - 1] is self.last or evs[n - 1] == self.last)
+
+    def absorb(self, evs: list[dict]) -> None:
+        """Absorb the events not seen yet."""
+        for e in evs[self.n:]:
+            self.track.feed(e)
+            t = e["type"]
+            if t == "tsumo":
+                self.draws += 1
+                continue
+            if t not in TYPES:
+                continue
+            row = event_row(e)
+            a, k = row[1], row[2]
+            if t == "reach":
+                self.reach.add(a)
+            if t == "dahai":
+                if a == self.seat:
+                    self.since[:] = 0
+                else:
+                    self.since[k] += 1
+            if self.m == len(self.ev):
+                self.ev = np.concatenate([self.ev, np.zeros_like(self.ev)])
+            self.ev[self.m] = row
+            self.m += 1
+            if t == "dahai" or t == "kakan" or t == "dora":
+                self.vis[k] += 1
+            if t in CALLS:
+                for p in e["consumed"]:
+                    self.vis[kind_red(p)[0]] += 1
+                self.melds[a] += 1
+        self.n, self.last = len(evs), evs[-1]
+
+    def known(self, evs: list, reaction: bool) -> dict:
+        """decision.prepare's `known` from the tracked counts."""
+        since = self.since.copy()
+        last = evs[-1]
+        if reaction and last["type"] == "dahai" and last.get("actor") != self.seat:   # the target is not counted
+            since[kind_red(last["pai"])[0]] -= 1
+        return {"start": self.start, "reach": self.reach, "draws": self.draws, "since_own": since > 0}
+
+
+def to_device(arrs: dict, dev: torch.device) -> dict:
+    """numpy arrays to tensors on dev, one copy per dtype; other values pass through."""
+    groups: dict = {}
+    out = {k: v for k, v in arrs.items() if not isinstance(v, np.ndarray)}
+    for k, v in arrs.items():
+        if isinstance(v, np.ndarray):
+            v = np.ascontiguousarray(v)
+            groups.setdefault(v.dtype.str, []).append((k, v))
+    for kv in groups.values():
+        buf = torch.from_numpy(np.concatenate([v.ravel() for _, v in kv])).to(dev)
+        for (k, v), t in zip(kv, buf.split([v.size for _, v in kv])):
+            out[k] = t.view(v.shape)
+    return out
+
+
+class RefPlayer:
+    """A checkpoint's policy on the reference inputs, as an observation-lane player playing its likeliest action."""
+
+    lane = "observation"
+
+    def __init__(self, name: str, ckpt: str, device: str = "cpu") -> None:
+        from pxr_mahjong.model.runner import load_policy
+        self.name, self.device = name, device
+        self.m = load_policy(ckpt, device)[0]
+        self.m.pad_to = 1                    # eager: no padding of the read-out's decisions
+        self.reset()
+
+    def reset(self) -> None:
+        """No game seen yet."""
+        self.pending: dict = {}              # (game, seat) -> discard slot after a riichi declaration
+        self.views: dict = {}                # (game, seat) -> View of its current kyoku
+        self.kc: dict = {}                   # game -> its carried kyoku row: kid, t (events stepped), ev, slot, tick
+        self.pool: dict = {}                 # carried loop states by slot (device): P, K, V, news
+        self.npool: dict = {}                # carried bookkeeping by slot (numpy)
+        self.free: list = []
+        self.tick = 0
+
+    def describe(self) -> dict:
+        return {"kind": "reference", "name": self.name}
+
+    def _view(self, d: Decision) -> tuple[list, View]:
+        """The decision's events and its seat's view absorbed up to them."""
+        evs = I.events_of(d.kyoku_events)
+        key = (d.game, d.seat)
+        v = self.views.get(key)
+        if v is None or not v.follows(evs):
+            v = self.views[key] = View(d.seat, evs[0])
+        v.absorb(evs)
+        v.tick = self.tick
+        return evs, v
+
+    def _features(self, todo: list) -> dict:
+        """The CPU batch of these decisions, one kyoku row per (game, kyoku), with its order and keys."""
+        pre, rows, items, inds = [], [], [], []
+        for _, d, mask in todo:
+            evs, v = self._view(d)
+            reaction = bool(mask[110])
+            p = I.prepare(d.seat, evs, d.obs, mask, dp=True, track=v.track, known=v.known(evs, reaction))
+            inds.append([int(t) // 4 for t in d.obs.dora_indicators])
+            last = evs[-1]
+            dk = (D.DKIND["kan"] if last["type"] in ("kakan", "ankan") else D.DKIND["discard"]) if reaction else \
+                (D.DKIND["call"] if last["type"] in ("chi", "pon") else D.DKIND["draw"])
+            drawn = int(SLOT_KINDS[np.flatnonzero(p.f["drawn"])[0]]) if p.f["drawn"].any() else -1
+            others = [(d.seat + j) % 4 for j in (1, 2, 3)]
+            rows.append({"rt": v.m - 1, "ro": d.seat, "own": np.asarray(p.sv.hand, np.int64), "vis": v.vis.clip(0, 4),
+                         "live": 70 - v.draws, "drawn": drawn, "dkind": dk, "label": 0, "legal": mask,
+                         "riichi_self": d.seat in v.reach, "melds": v.melds[others],
+                         "hand": np.zeros((3, 34), np.int64), "riichi": np.zeros(3, bool), "ten": np.zeros(3, bool),
+                         "waits": np.zeros((3, 34), bool), "shan": np.zeros(3, np.int64),
+                         "pay": np.full((3, 34), -1, np.int64)})          # reader targets, unused here
+            st = v.start
+            key = (d.game, (st["bakaze"], st["kyoku"], st["honba"], st["kyotaku"], tuple(st["scores"])))
+            items.append({"ctx": v.ctx, "ev": v.ev[:v.m], "key": key})
+            pre.append(p)
+        _, tr, _ = D.finish_decisions(pre, rows, inds, self.m.spec)
+        groups: dict = {}
+        for m, it in enumerate(items):
+            groups.setdefault(it["key"], []).append(m)
+        order, kitems = [], []
+        for key, ms in groups.items():
+            local = {m: j for j, m in enumerate(ms)}
+            kitems.append({"ctx": items[ms[0]]["ctx"], "ev": items[ms[0]]["ev"], "dec": [rows[m] for m in ms],
+                           "trans": [(local[mm], r, s, rws, eff) for mm, r, s, rws, eff, _ in tr if mm in local]})
+            if any(len(items[m]["ev"]) != len(kitems[-1]["ev"]) for m in ms):
+                raise ValueError(f"decisions of one kyoku see different events: {key}")
+            order += ms
+        bt = D.collate(kitems, self.m.spec)
+        for k in ("own", "vis", "drawn", "live", "dkind", "melds", "hand", "shan", "pay", "rt", "ro", "rb"):
+            bt[k] = bt[k].astype(np.int64)
+        return {"arr": bt, "_order": order, "_keys": list(groups), "_ev": [it["ev"] for it in kitems]}
+
+    def _slot(self) -> int:
+        """A free slot of the carried-state pools (grown by doubling)."""
+        if not self.free:
+            rd, S = self.m.rd, len(self.npool.get("n", ()))
+            S2 = max(256, 2 * S)
+            shapes = {"P": (4, rd.dp), "K": (schedule.NMAX, 4, rd.H, rd.dh), "V": (schedule.NMAX, 4, rd.H, rd.dh),
+                      "news": (NEWS, 4, rd.dl)}
+            for k, sh in shapes.items():
+                new = torch.zeros((S2, *sh), device=self.device)
+                if S:
+                    new[:S] = self.pool[k]
+                self.pool[k] = new
+            init = schedule.schedule_init_np(np.zeros((S2 - S, 10), np.int64))
+            self.npool = {k: np.concatenate([self.npool[k], v]) if S else v for k, v in init.items()}
+            self.free = list(range(S2 - 1, S - 1, -1))
+        return self.free.pop()
+
+    def _carry_cpu(self, x: dict) -> None:
+        """Assign the kyoku rows' slots and step their bookkeeping over the new events (numpy, into x["arr"])."""
+        self.tick += 1
+        keys, evs, arr = x["_keys"], x["_ev"], x["arr"]
+        U = len(keys)
+        lens = np.array([len(e) for e in evs], np.int64)
+        if lens.max() > NEWS:
+            raise ValueError(f"a kyoku of {lens.max()} public events > NEWS {NEWS}")
+        t0, slots, fresh = np.zeros(U, np.int64), np.zeros(U, np.int64), []
+        for u, (g, kid) in enumerate(keys):
+            st = self.kc.get(g)
+            if st is None:
+                st = self.kc[g] = {"slot": self._slot(), "t": 0}
+                fresh.append(u)
+            elif st["kid"] != kid or st["t"] > lens[u] or not np.array_equal(st["ev"], evs[u][:st["t"]]):
+                st["t"] = 0
+                fresh.append(u)
+            st.update(kid=kid, tick=self.tick)
+            t0[u], slots[u] = st["t"], st["slot"]
+        if fresh:
+            init = schedule.schedule_init_np(arr["ctx"][fresh])
+            for k, v in init.items():
+                self.npool[k][slots[fresh]] = v
+        L = int((lens - t0).max())
+        sch = {k: v[slots] for k, v in self.npool.items()}
+        if L:
+            win = np.zeros((U, L, 9), np.int64)
+            win[:, :, 1:] = -1
+            win[:, :, 3:5] = 0
+            for u in range(U):
+                win[u, :lens[u] - t0[u]] = evs[u][t0[u]:]
+            out = schedule.schedule_run_np(sch, win, t0)
+            for k, v in sch.items():
+                self.npool[k][slots] = v
+            arr.update({"w_" + k: v for k, v in out.items()}, c_win=win,
+                       c_tstep=t0[None, :, None] + np.arange(L)[:, None, None], c_t0=t0, c_len=lens - t0)
+        for u, (g, _) in enumerate(keys):
+            self.kc[g].update(t=int(lens[u]), ev=evs[u])
+        arr.update({"n_" + k: sch[k] for k in schedule.CELL_KEYS + schedule.NOW_KEYS}, c_slots=slots,
+                   c_fresh=np.array(fresh, np.int64))
+        x["_L"] = L
+        for g in [g for g, st in self.kc.items() if self.tick - st["tick"] > EVICT]:
+            self.free.append(self.kc.pop(g)["slot"])                # games no longer playing
+        for k in [k for k, v in self.views.items() if self.tick - v.tick > EVICT]:
+            del self.views[k]
+
+    def _carry(self, x: dict) -> tuple:
+        """read_part's `pre`: the rows' loop states from their slots, stepped over the new events and stored back."""
+        rd, pool, idx = self.m.rd, self.pool, x["c_slots"]
+        if len(x["c_fresh"]):
+            fi = idx[x["c_fresh"]]
+            pool["P"][fi] = rd.start(x["ctx"][x["c_fresh"]]).float()
+            for k in ("K", "V", "news"):
+                pool[k][fi] = 0
+        now = {k: x["n_" + k] for k in schedule.CELL_KEYS + schedule.NOW_KEYS}
+        P, K, V, news = (pool[k][idx] for k in ("P", "K", "V", "news"))
+        L = x["_L"]
+        if L:
+            sc = {k[2:]: v for k, v in x.items() if k.startswith("w_")}
+            sc.update({k: now[k] for k in schedule.CELL_KEYS}, tstep=x["c_tstep"])
+            xx = rd.prep_fn(x["ctx"], x["c_win"], sc)
+            steps = [xx[f] for f in rd.STEP_INPUTS]                         # (L, U, ...): row u at step t0[u] + i
+            ar = torch.arange(len(idx), device=idx.device)
+            for i in range(L):
+                P, K, V, new = rd.core(P, K, V, *[s[i] for s in steps])     # padding steps change nothing
+                tt = (x["c_t0"] + i).clamp(max=NEWS - 1)
+                news[ar, tt] = torch.where((i < x["c_len"])[:, None, None], new.to(news.dtype), news[ar, tt])
+            pool["P"][idx], pool["K"][idx], pool["V"][idx], pool["news"][idx] = P.float(), K, V, news
+        return now, P, rd.cells(now, news.transpose(0, 1))
+
+    def act_batch(self, decisions: list) -> list:
+        """One action per decision (yamawake's Decision: game, seat, obs, kyoku_events)."""
+        out: list = [None] * len(decisions)
+        todo = []
+        for i, d in enumerate(decisions):
+            acts = d.obs.legal_actions()
+            slot = self.pending.pop((d.game, d.seat), None)
+            if slot is not None:                 # the discard after a riichi declaration
+                try:
+                    out[i] = discard_of(acts, slot, d.obs.drawn_tile)
+                    continue
+                except ValueError:
+                    pass
+            mask = np.zeros(121, bool)
+            for a in acts:
+                if int(a.action_type) == RIICHI:
+                    mask[[RIICHI0 + t for t in riichi_discards_obs(d.obs)]] = True
+                else:
+                    mask[index_of(a)] = True
+            if mask.sum() <= 1:
+                out[i] = acts[0] if mask.sum() == 0 else env_actions(d.obs, int(np.flatnonzero(mask)[0]))[0]
+                continue
+            todo.append((i, d, mask))
+        if not todo:
+            return out
+        logits, order = self._logits(todo)
+        items = [todo[m] for m in order]
+        for (i, d, _), c in zip(items, logits.argmax(-1).tolist()):
+            a, then = env_actions(d.obs, int(c))
+            if then is not None:
+                self.pending[(d.game, d.seat)] = then
+            out[i] = a
+        return out
+
+    @torch.no_grad()
+    def _logits(self, todo: list) -> tuple:
+        """(M, 121) logits of the decisions [(index, Decision, legal mask)] and their order in the batch."""
+        x = self._features(todo)
+        self._carry_cpu(x)
+        x["arr"].pop("ev")
+        xd = to_device(x["arr"], torch.device(self.device))
+        xd["_L"] = x["_L"]
+        rd = self.m.read_part(xd, pre=self._carry(xd))
+        dr, dh = self.m.dp_columns(xd)
+        return self.m.policy_part(xd, rd, dr, dh).float().cpu(), x["_order"]

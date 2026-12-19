@@ -1,85 +1,14 @@
-"""play.player.PxrPlayer: its incremental feature path against a fresh one per decision on self-play games; a player
-reused in RiichiEnv's loop against a fresh one."""
+"""play.player.PxrPlayer: a player reused in RiichiEnv's loop against a fresh one, its runner grown in the middle of
+games, its settings, the player spec of yamawake and arena.match, act_mjai.  (Its moves against the engine's on the
+same games: test_engine.)"""
 from __future__ import annotations
 
 from collections import Counter
 from pathlib import Path
 
 import pytest
-from types import SimpleNamespace
 
-import numpy as np
-
-from pxr_mahjong.features import decision as I
-from pxr_mahjong.features.batch import InputSpec
-from pxr_mahjong.play.player import PxrPlayer, _View
-
-
-def _same(a, b) -> bool:
-    """Bitwise equality of nested outputs (arrays: dtype, shape and values; NaN equal to NaN)."""
-    if isinstance(a, np.ndarray) or isinstance(b, np.ndarray):
-        a, b = np.asarray(a), np.asarray(b)
-        return a.dtype == b.dtype and a.shape == b.shape and np.array_equal(a, b, equal_nan=a.dtype.kind == "f")
-    if isinstance(a, dict):
-        return isinstance(b, dict) and a.keys() == b.keys() and all(_same(a[k], b[k]) for k in a)
-    if isinstance(a, (list, tuple)):
-        return type(a) is type(b) and len(a) == len(b) and all(_same(x, y) for x, y in zip(a, b))
-    return type(a) is type(b) and a == b
-
-
-class _Fresh(_View):
-    """A view without the incremental `known`: decision.prepare scans the events itself."""
-
-    def known(self, evs: list, reaction: bool) -> None:
-        return None
-
-
-class _Compare(PxrPlayer):
-    """PxrPlayer's feature path without a model: each batch built twice, with the views carried over the game (as in
-    play) and with a fresh view per decision and prepare's own scans; random legal actions (seeded)."""
-
-    def __init__(self, spec: InputSpec) -> None:
-        import torch
-        self.m = SimpleNamespace(spec=spec)
-        self.name, self.pending, self.counters, self.stats_ = "cmp", {}, Counter(), Counter()
-        self.sample, self.gen, self.fresh = True, torch.Generator().manual_seed(7), False
-        self.views, self.kc, self.tick = {}, {}, 0
-
-    def describe(self) -> dict:
-        return {"kind": "features-compare", "name": self.name}
-
-    def _view(self, d) -> tuple[list, _View]:
-        if not self.fresh:
-            return super()._view(d)
-        evs = I.events_of(d.kyoku_events)
-        v = _Fresh(d.seat, evs[0])
-        v.absorb(evs)
-        return evs, v
-
-    def _logits(self, todo: list) -> tuple:
-        import torch
-        self.fresh = False
-        new = self._features(todo)
-        self.fresh = True
-        ref = self._features(todo)
-        st = self.stats_
-        st["decisions"] += len(todo)
-        st["transitions"] += len(new["arr"]["t_dec"])
-        st["dp"] += int(np.abs(new["arr"]["dp_hand"]).sum(1).astype(bool).sum())
-        st["mismatch"] += int(not (new.keys() == ref.keys() and all(_same(new[k], ref[k]) for k in new)))
-        return torch.zeros(len(todo), 121), new["_order"]
-
-
-def test_incremental_features_equal_fresh() -> None:
-    """Three single-kyoku games on fixed walls, all four seats the same player (one batch per tick), the inputs with
-    wait points: every batch the same through both paths, bit for bit.  (The counts only guard against an empty check:
-    calls, transitions and DP decisions occur on these walls.)"""
-    from pxr_mahjong.arena.stream_match import stream_match
-    p = _Compare(InputSpec(True))
-    stream_match([p, p, p, p], walls=3, wall_base=0, split_wall=False, rotate=False, flight=3, group=1, game_mode=0)
-    st = p.stats_
-    assert st["mismatch"] == 0, st
-    assert st["decisions"] > 0 and st["transitions"] > 0 and st["dp"] > 0, st
+from pxr_mahjong.play.player import PxrPlayer
 
 
 TINY = dict(d=32, heads=2, hand_layers=1, rounds=1, tau=0.01, wait_pts=True, dp_mode="tsumo_unseen",
@@ -109,7 +38,63 @@ def test_act_in_riichienv(tmp_path, monkeypatch) -> None:
 
     p = PxrPlayer("tiny", ckpt=ckpt)
     play([p] + [RandomAgent() for _ in range(3)], 1)
-    assert play([p] * 4, 2) == play([PxrPlayer("fresh", ckpt=ckpt)] * 4, 2) and p.counters["nn"] > 0
+    assert play([p] * 4, 2) == play([PxrPlayer("fresh", ckpt=ckpt)] * 4, 2) and p.seats.games == 1   # (game 0)
+
+
+def test_a_player_recovers_from_an_error(tmp_path, monkeypatch) -> None:
+    """A turn that fails (a line that is not mjai) leaves no game behind: the player then plays a game as a fresh one
+    does."""
+    from riichienv import GameRule, RiichiEnv
+    monkeypatch.setenv("PXR_DEVICE", "cpu")
+    ckpt = _tiny(tmp_path)
+
+    def play(p: PxrPlayer) -> list:
+        env = RiichiEnv(game_mode="4p-red-single", rule=GameRule.default_tenhou(), seed=4)
+        obs, moves = env.reset(), []
+        while not env.done():
+            acts = {i: p.act(o) for i, o in obs.items()}
+            moves += [str(a) for _, a in sorted(acts.items())]
+            obs = env.step(acts)
+        return moves
+
+    p = PxrPlayer("p", ckpt=ckpt)
+    obs = RiichiEnv(game_mode="4p-red-single", rule=GameRule.default_tenhou(), seed=4).reset()
+    i, o = next(iter(obs.items()))
+    with pytest.raises(RuntimeError):
+        p._act([(0, i, o, o.new_events() + ["not mjai"])])
+    assert play(p) == play(PxrPlayer("fresh", ckpt=ckpt))
+
+
+def test_the_runner_grows_with_the_games(tmp_path, monkeypatch) -> None:
+    """Three single-kyoku games, all four seats one player, sampling: a player whose runner grows twice in the middle of
+    the kyokus (its slots doubled, the games' states kept) samples the moves of one that had room from the start."""
+    from pxr_mahjong.arena.stream_match import stream_match
+    from pxr_mahjong.play import player as P
+    monkeypatch.setenv("PXR_DEVICE", "cpu")
+    ckpt = _tiny(tmp_path)
+
+    class Grow(PxrPlayer):
+        """Grows at its 10th and 20th calls; keeps every move."""
+
+        def _act(self, turns: list) -> list:
+            self.calls = getattr(self, "calls", 0) + 1
+            if self.calls in (10, 20):
+                self._grow()
+            out = super()._act(turns)
+            self.moves = [*getattr(self, "moves", []), *map(str, out)]
+            return out
+
+    def play(p: Grow) -> list:
+        stream_match([p] * 4, walls=3, wall_base=0, split_wall=False, rotate=False, flight=3, group=1, game_mode=0)
+        return p.moves
+
+    want = play(Grow("a", ckpt=ckpt, sample=True, seed=1))
+    monkeypatch.setattr(P, "SLOTS", 3)
+    grown = Grow("b", ckpt=ckpt, sample=True, seed=1)
+    grown.calls = 30                                                      # no growth: three slots, three games
+    assert play(grown) == want and grown.run.f.slots == 3
+    grown = Grow("c", ckpt=ckpt, sample=True, seed=1)
+    assert play(grown) == want and grown.calls > 20 and grown.run.f.slots == 12
 
 
 def _tiny(tmp_path) -> str:
@@ -161,18 +146,19 @@ def test_published_weights_by_default(tmp_path, monkeypatch) -> None:
 def test_load_settings(tmp_path, monkeypatch) -> None:
     """pxr.load: an argument wins over its environment variable, which is the default of one left None."""
     import pxr_mahjong as pxr
+    import torch
     ckpt = _tiny(tmp_path)
-    for var in ("PXR_DEVICE", "PXR_AMP", "PXR_FAST", "PXR_THREADS"):
+    for var in ("PXR_DEVICE", "PXR_THREADS"):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("PXR_SAMPLE", "1")
     monkeypatch.setenv("PXR_SEED", "5")
     _no_gpu(monkeypatch)
     with pytest.warns(UserWarning, match="no GPU"):
         p = pxr.load(ckpt)
-    assert isinstance(p, PxrPlayer) and p.name == "tiny" and p.device == "cpu" and p.amp == "fp32"
-    assert p.sample and not p.fast and p.gen.initial_seed() == 5
-    p = pxr.load(ckpt, device="cpu", sample=False, seed=7, fast=True)
-    assert not p.sample and p.fast and p.gen.initial_seed() == 7
+    assert isinstance(p, PxrPlayer) and p.name == "tiny" and p.device == "cpu" and p.run.f.dt == torch.float32
+    assert p.sample and p.gen.initial_seed() == 5 and p.run.kernels is None and p.describe()["dtype"] == "float32"
+    p = pxr.load(ckpt, device="cpu", sample=False, seed=7)
+    assert not p.sample and p.gen.initial_seed() == 7
 
 
 def test_yamawake_player_spec(tmp_path, monkeypatch) -> None:

@@ -29,40 +29,41 @@ pub fn dora_kind(i: u8) -> u8 {
     }
 }
 
-/// The state right before an event, of its actor (`_a`) and the whole table (`_b`).
+/// The state right before an event, of its actor (`_a`) and the whole table (`_b`).  (Its fields, as `Sched`'s, are
+/// open to extensions that lay the bookkeeping out otherwise.)
 #[derive(Clone, Copy, Debug)]
 pub struct Step {
     pub row: Row,
-    n_b: u8,
-    nd_a: u8,
-    decl_a: u8,
-    riichi_a: u8,
-    called_a: u8,
-    after_a: u8,
-    dora_k: u8,
-    riichi_b: [u8; 4],
-    rat_b: [i8; 4],
-    write: bool,
+    pub n_b: u8,
+    pub nd_a: u8,
+    pub decl_a: u8,
+    pub riichi_a: u8,
+    pub called_a: u8,
+    pub after_a: u8,
+    pub dora_k: u8,
+    pub riichi_b: [u8; 4],
+    pub rat_b: [i8; 4],
+    pub write: bool,
 }
 
 /// The running state of one kyoku.
 #[derive(Clone)]
 pub struct Sched {
-    n: usize,
-    nd: [u8; 4],
-    riichi: [u8; 4],
-    decl: [u8; 4],
-    rat: [i8; 4],
-    called_last: [u8; 4],
-    meld_k: [[u8; 34]; 4],
-    meld_t: [[u8; 6]; 4],
-    meld_f: [[u8; 5]; 4],
-    dora: u64,
-    ci: [[u8; 10]; NMAX],
-    kc: [i8; NMAX],
-    taker: [i8; NMAX],
-    take_step: [i16; NMAX],
-    create: [i16; NMAX],
+    pub n: usize,
+    pub nd: [u8; 4],
+    pub riichi: [u8; 4],
+    pub decl: [u8; 4],
+    pub rat: [i8; 4],
+    pub called_last: [u8; 4],
+    pub meld_k: [[u8; 34]; 4],
+    pub meld_t: [[u8; 6]; 4],
+    pub meld_f: [[u8; 5]; 4],
+    pub dora: u64,
+    pub ci: [[u8; 10]; NMAX],
+    pub kc: [i8; NMAX],
+    pub taker: [i8; NMAX],
+    pub take_step: [i16; NMAX],
+    pub create: [i16; NMAX],
 }
 
 impl Sched {

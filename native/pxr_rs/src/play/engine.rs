@@ -8,7 +8,10 @@ use rayon::prelude::*;
 use super::actions::N_ACTIONS;
 use super::batch::{self as b, Layout, Out, Sizes};
 use super::game::{Game, Walls};
+use super::inputs::{Board, View};
+use super::kyoku::Kyoku;
 use super::plug::Plug;
+use super::sched::Step;
 
 /// The settings of an engine.
 pub struct Config {
@@ -355,7 +358,6 @@ impl<P: Plug> Core<P> {
         all.append(&mut self.games);
         let mut c = Counts::default();
         self.places.clear();
-        let mut at = Vec::new(); // games per position in the window
         for g in all {
             let with = c.sizes.plus(&g.size);
             if !room.holds(&with) {
@@ -372,23 +374,9 @@ impl<P: Plug> Core<P> {
             self.places.push(c.sizes);
             c.sizes = with;
             c.fresh += usize::from(g.size.m > 0 && g.t0 == 0);
-            at.resize(at.len().max(g.size.e), 0usize);
-            at[..g.size.e].iter_mut().for_each(|n| *n += 1);
             self.games.push(g);
         }
-        c.window = at.len();
-        // the events by position, each position's in the order of the games
-        let mut first = 0;
-        for n in &mut at {
-            first += std::mem::replace(n, first);
-        }
-        self.items.clear();
-        for g in &self.games {
-            self.items.extend(at[..g.size.e].iter_mut().map(|n| {
-                *n += 1;
-                *n - 1
-            }));
-        }
+        c.window = event_items(self.games.iter().map(|g| g.size.e), &mut self.items);
         Ok(c)
     }
 
@@ -460,6 +448,29 @@ impl<P: Plug> Core<P> {
     }
 }
 
+/// The batch items of the games' new events (`lens`: each game's number of them, in the games' order): by position in
+/// a game's window, each position's in the order of the games.  The window's length (the most new events of a game).
+pub fn event_items(lens: impl Iterator<Item = usize> + Clone, items: &mut Vec<usize>) -> usize {
+    let mut at = Vec::new(); // games per position in the window
+    for e in lens.clone() {
+        at.resize(at.len().max(e), 0usize);
+        at[..e].iter_mut().for_each(|n| *n += 1);
+    }
+    let window = at.len();
+    let mut first = 0;
+    for n in &mut at {
+        first += std::mem::replace(n, first);
+    }
+    items.clear();
+    for e in lens {
+        items.extend(at[..e].iter_mut().map(|n| {
+            *n += 1;
+            *n - 1
+        }));
+    }
+    window
+}
+
 /// One game's part of the batch: its game row, its new events (at `items`) and its decisions.
 ///
 /// # Safety
@@ -469,27 +480,66 @@ unsafe fn write_game<P: Plug>(g: &Game<P>, out: &Out, p: &Sizes, items: &[usize]
         // only outside decisions
         return Ok(());
     }
-    unsafe {
-        let u = p.u;
-        out.at(b::CTX, u).copy_from_slice(&g.kyoku.ctx);
-        out.at(b::C_SLOTS, u)[0] = g.slot;
-        out.at(b::C_LEN, u)[0] = g.win.len() as i16;
-        for (l, (s, &e)) in g.win.iter().zip(items).enumerate() {
-            s.write(out, e);
-            out.at(b::E_ROW, e)[0] = u as i32;
-            out.at(b::E_POS, e)[0] = l as i32;
-            out.at(b::E_TSTEP, e)[0] = (g.t0 + l) as i16;
+    let row = Row {
+        kyoku: &g.kyoku,
+        slot: g.slot,
+        win: &g.win,
+        t0: g.t0,
+        id: g.id,
+        lines: g.lines(),
+    };
+    unsafe { row.write(out, p, items, g.views()) }
+}
+
+/// A game row of a batch: its kyoku, the slot of its carried state, the public events since its last batch (`win`,
+/// from the kyoku's event `t0` on), the game's index and the lines of the kyoku's mjai log so far.
+pub struct Row<'a> {
+    pub kyoku: &'a Kyoku,
+    pub slot: i32,
+    pub win: &'a [Step],
+    pub t0: usize,
+    pub id: i32,
+    pub lines: usize,
+}
+
+impl Row<'_> {
+    /// Write the row at `p.u`, its new events at `items` and its decisions (`views`) from `p.m` on (their discards
+    /// after a call from `p.t` on).
+    ///
+    /// # Safety
+    /// As `Out::at`: the rows from `p` on and the items are this row's.
+    ///
+    /// # Errors
+    /// A decision's (`View::write`).
+    pub unsafe fn write<'v, B: Board + 'v>(
+        &self,
+        out: &Out,
+        p: &Sizes,
+        items: &[usize],
+        views: impl Iterator<Item = View<'v, B>>,
+    ) -> Result<(), String> {
+        unsafe {
+            let u = p.u;
+            out.at(b::CTX, u).copy_from_slice(&self.kyoku.ctx);
+            out.at(b::C_SLOTS, u)[0] = self.slot;
+            out.at(b::C_LEN, u)[0] = self.win.len() as i16;
+            for (l, (s, &e)) in self.win.iter().zip(items).enumerate() {
+                s.write(out, e);
+                out.at(b::E_ROW, e)[0] = u as i32;
+                out.at(b::E_POS, e)[0] = l as i32;
+                out.at(b::E_TSTEP, e)[0] = (self.t0 + l) as i16;
+            }
+            self.kyoku.sched.write(out, u);
+            let mut t = p.t;
+            for (i, v) in views.enumerate() {
+                let m = p.m + i;
+                v.write(out, m, u, t)
+                    .map_err(|e| format!("game {} seat {}: {e}", self.id, v.seat()))?;
+                out.at(b::GAME, m)[0] = self.id;
+                out.at(b::LINES, m)[0] = self.lines as i16;
+                t += v.transitions();
+            }
         }
-        g.kyoku.sched.write(out, u);
-        let mut t = p.t;
-        for (i, v) in g.views().enumerate() {
-            let m = p.m + i;
-            v.write(out, m, u, t)
-                .map_err(|e| format!("game {} seat {}: {e}", g.id, g.rows[i].seat))?;
-            out.at(b::GAME, m)[0] = g.id;
-            out.at(b::LINES, m)[0] = g.lines() as i16;
-            t += v.transitions();
-        }
+        Ok(())
     }
-    Ok(())
 }

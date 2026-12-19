@@ -6,17 +6,19 @@
     staged = run.stage(x, mirror)                               # x's copies on their way (on the engine's thread)
     logits = run(staged)
 
-x: a batch of play.engine's (`batch_tensors`), or PxrPlayer's arrays with the event windows flat (`flat_events`).
+x: a batch of play.engine's or play.seats' arrays (`batch_tensors`).
 
 Without what the CUDA kernels need (accel.build.available) or with their build failing, load_runner(.., fallback=True)
-warns and gives a runner on plain PyTorch (the GPU if there is one, else the CPU); without fallback it raises.
+warns and gives a runner on plain PyTorch (the GPU if there is one, else the CPU); without fallback it raises.  On a
+device that is not CUDA (load_runner(.., device="mps")) the runner is on plain PyTorch there.
 """
 from __future__ import annotations
 
 import functools
+import os
 import subprocess
 import warnings
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 
 import numpy as np
@@ -52,6 +54,25 @@ def room_per(rows: int) -> int:
     return max(PER_ROW * rows, ONE_GAME)
 
 CALIBRATE = (1, 6, 12, 20, 30, 100, 300, 1000)            # the ticks whose decisions set the INT8 products' scales
+THREADS_PER_ROW = 4                                       # CPU threads per decision of a plain call (`cpus()` at most)
+# torch's threads as the plain runners last set them, and the most they may use (torch's own as set elsewhere)
+_threads = {"set": 0, "cap": 0}
+
+
+def cpus() -> int:
+    """The CPUs this process may use: within its affinity and its cgroup's CPU quota (a container's, which torch does
+    not see)."""
+    n = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
+    for path in ("/sys/fs/cgroup/cpu.max", "/sys/fs/cgroup/cpu/cpu.cfs_quota_us"):
+        try:
+            quota, *period = Path(path).read_text().split()
+            if not period:                                                       # cgroup v1: the period in its own file
+                period = Path(path).with_name("cpu.cfs_period_us").read_text().split()
+            if quota not in ("max", "-1"):
+                n = min(n, max(1, int(quota) // int(period[0])))
+        except (OSError, ValueError, IndexError):
+            continue
+    return max(1, n)
 
 
 class Runner:
@@ -85,6 +106,7 @@ class Runner:
         copies: int = 3,
         int8: bool = False,
         native: bool = True,
+        threads: int = 0,
     ) -> None:
         """cuda: the blocks as the hand-written kernels of model.cuda_blocks (the shapes that model.cuda_blocks.check
         accepts; the river is then cut to 16 n - 1 cells); chunk: the decisions that go through the policy's blocks
@@ -95,9 +117,13 @@ class Runner:
         accel.ops' calls (nvcc's build) for `stage` and the ticks of subclasses; without them `stage` only picks x's
         keys and __call__ copies them; compiled: the micro-batches as CUDA graphs (else eager, one call each);
         inductor: the code between the kernels through torch.compile (else eager inside the graphs: nothing to compile
-        at the start, the same values within float16's rounding)."""
+        at the start, the same values within float16's rounding).  Neither compiled nor on the kernels the runner is
+        plain PyTorch, eager (`_plain`); threads: on the CPU, torch's threads for its calls (0: by each call's
+        decisions, THREADS_PER_ROW each, at most `cpus()` and torch's threads as set elsewhere; torch's default, all the
+        cores, costs more than the work of a call of few decisions)."""
         self.copies, self.int8, self.on_int8, self.ticks, self.peaks = copies, int8, False, 0, {}
-        self.native = native
+        self.native, self.plain = native, not (compiled or cuda)
+        self.threads, self.cpus = threads, cpus()
         self.ring = Ring(torch.device(f.dev).type == "cuda")      # the graphs' inputs of __call__
         self.f, self.mb, self.emb, self.cells, self.compiled = f, mb, emb, 16 if cuda else cells, compiled
         self.kernels = Kernels(f, mb, chunk or (34 if f.d == 256 else 85)) if cuda else None
@@ -374,8 +400,10 @@ class Runner:
 
     def __call__(self, x: dict, only: Tensor | None = None) -> Tensor:
         """(M, 121) float32 logits on the GPU, illegal actions at NEG: the tick's graphs as `_plan` plans them, run one
-        by one.  only: the rows wanted (int64, on the host; the others' logits mean nothing, the games' states go on all
-        the same)."""
+        by one (plain PyTorch: `_plain`).  only: the rows wanted (int64, on the host; the others' logits mean nothing,
+        the games' states go on all the same)."""
+        if self.plain:
+            return self._plain(x, only)
         b = self.buf
         staged = None
         if "host" in x:
@@ -403,6 +431,68 @@ class Runner:
             self._play(kind, N)
         self.ring.done()
         return self.lg[:M].clone()
+
+    @torch.inference_mode()
+    def _plain(self, x: dict, only: Tensor | None) -> Tensor:
+        """__call__ on plain PyTorch, eager: `_plan`'s steps, each on its rows as they are (no padding: fixed shapes
+        gain nothing here).  A step's rows are a slice of x's arrays where they are in its order already, else indices
+        sorted on the device: no index goes from the host to the device (on MPS that copy waits for all the work queued
+        before it)."""
+        f, dev = self.f, self.f.dev
+        if dev.type == "cpu":
+            now = torch.get_num_threads()
+            if now != _threads["set"]:                           # set elsewhere (or the first call): the most to use
+                _threads["cap"] = now
+            m = len(x["rb"]) if only is None else len(only)
+            n = self.threads or min(self.cpus, _threads["cap"], THREADS_PER_ROW * max(1, m))
+            if n != now:
+                torch.set_num_threads(n)
+            _threads["set"] = n
+        b = {k: v.to(dev, non_blocking=True) for k, v in x.items()
+             if k in ROW_KEYS or k in GAME_KEYS or k[:2] in ("e_", "t_") or k == "c_fresh"}
+        fresh = b["c_fresh"].long()
+        for a in range(0, len(fresh), START):
+            g = fresh[a:a + START]
+            f.P[b["c_slots"][g].long()] = f.rd.start(b["ctx"][g].long()).float()
+        if "e_pos" in x and len(x["e_pos"]):
+            pos, nb = x["e_pos"].cpu().numpy().astype(np.int64), x["e_n_b"].cpu().numpy()
+            if (np.diff(pos) < 0).any():
+                raise ValueError("a batch's events must come by their position in the rows' windows (play.engine)")
+            cut = [0, *(np.flatnonzero(np.diff(pos)) + 1).tolist(), len(pos)]
+            for a, z in zip(cut, cut[1:]):
+                for e, N in self._chunks(b["e_n_b"], nb, slice(a, z), np.arange(a, z), self.emb):
+                    f.event(b, e, b["c_slots"][b["e_row"][e].long()].long(), N)
+        M, T, d = len(b["rb"]), len(b["t_dec"]), f.d
+        n = x["n_n"].cpu().numpy()[x["rb"].cpu().numpy()]
+        rows = (slice(0, M), np.arange(M)) if only is None else (only.to(dev), only.cpu().numpy())
+        steps = list(self._chunks(b["n_n"][b["rb"].long()], n, *rows, self.mb))
+        if len(steps) == 1 and isinstance(steps[0][0], slice):                  # all the rows, as they are
+            o = f.main(b, steps[0][1])
+        else:
+            o = [torch.zeros(M, *s, device=dev, dtype=t) for s, t in
+                 (((113,), torch.float32), ((TILES, d), f.dt), ((d,), f.dt), ((TILES,), torch.float32))]
+            for i, N in steps:
+                i = torch.arange(i.start, i.stop, device=dev) if isinstance(i, slice) else i
+                for t, v in zip(o, f.main(take(b, i), N)):
+                    t[i] = v
+        # (no rows after calls: no call is legal)
+        c = f.calls(b, *o[1:]) if T else o[0].new_zeros(M, 8)
+        return torch.cat([o[0], c], 1).masked_fill(~b["legal"].bool(), NEG)
+
+    def _chunks(self, key: Tensor, host: np.ndarray, rows: slice | Tensor, at: np.ndarray,
+                size: int) -> Iterator[tuple[slice | Tensor, int]]:
+        """`_plan`'s steps of these rows (a slice, or indices; `at`: on the host): in a stable sort by key (on the
+        device; `host`: its copy), `size` at a time, each with its river.  A step's rows are a slice where they are in
+        that order already, else indices sorted on the device by unique keys (any sort gives the stable order)."""
+        n = host[at]
+        if isinstance(rows, slice) and (np.diff(n.astype(np.int64)) >= 0).all():
+            part = lambda a: slice(rows.start + a, rows.start + min(a + size, len(n)))                  # noqa: E731
+        else:
+            i = torch.arange(rows.start, rows.stop, device=key.device) if isinstance(rows, slice) else rows
+            i, n = i[torch.argsort(key[i].long() * len(host) + i)], np.sort(n, kind="stable")
+            part = lambda a: i[a:a + size]                                                              # noqa: E731
+        for a in range(0, len(n), size):
+            yield part(a), self._river(int(n[a:a + size].max()))
 
 
 def load_policy(ref: str | Path, device: str | torch.device = "cuda") -> tuple[Policy, dict]:
@@ -433,23 +523,30 @@ def _warn_plain(why: str) -> None:
 
 
 def load_runner(ref: str | Path, slots: int, rows: int, mb: int = 170, cls: type[Runner] | None = None,
-                fallback: bool = False, **kw) -> Runner:
+                fallback: bool = False, device: str | torch.device | None = None, **kw) -> Runner:
     """The runner of a registered model or a checkpoint's file, with buffers for batches of `rows` decisions
     (play.engine.room_for), on the CUDA kernels.
 
     cls: Runner or a subclass; fallback: without the kernels (`kernels_missing`), warn once and give a Runner on plain
-    PyTorch (float16 on the GPU, float32 on the CPU; kw's int8 is left out) instead of raising; kw: cls's arguments
-    (int8, copies, ..).
+    PyTorch (kw's int8 is left out) instead of raising; device: where the policy runs (None: a CUDA GPU if there is
+    one, else the CPU); on a device that is not CUDA the runner is on plain PyTorch, without a warning (fallback must be
+    given); plain PyTorch takes float16 on CUDA, float32 elsewhere (on Apple's MPS faster than float16); kw: cls's
+    arguments (int8, copies, ..).
     """
-    why = kernels_missing()
-    if why is None:
-        f = FastPolicy(load_policy(ref)[0], torch.float16, slots)
-        return (cls or Runner)(f, rows=rows, events=room_per(rows), trans=room_per(rows), mb=mb, cuda=True, **kw)
-    if not fallback:
-        raise RuntimeError(f"the CUDA kernels are needed: {why}")
-    _warn_plain(why)
-    dev = "cuda" if torch.cuda.is_available() else "cpu"
-    f = FastPolicy(load_policy(ref, dev)[0], torch.float16 if dev == "cuda" else torch.float32, slots)
+    dev = torch.device(device) if device is not None else None
+    if dev is None or dev.type == "cuda":
+        why = kernels_missing()
+        if why is None:
+            f = FastPolicy(load_policy(ref, dev or "cuda")[0], torch.float16, slots)
+            return (cls or Runner)(f, rows=rows, events=room_per(rows), trans=room_per(rows), mb=mb, cuda=True, **kw)
+        if not fallback:
+            raise RuntimeError(f"the CUDA kernels are needed: {why}")
+        _warn_plain(why)
+    elif not fallback:
+        raise RuntimeError(f"the CUDA kernels are needed: the device is {dev}")
+    dev = dev or torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    f = FastPolicy(load_policy(ref, dev)[0], torch.float16 if dev.type == "cuda" else torch.float32, slots,
+                   fused=dev.type != "cpu")
     kw.pop("int8", None)
     return (cls or Runner)(f, rows=rows, events=room_per(rows), trans=room_per(rows), mb=mb, compiled=False,
                            native=False, **kw)

@@ -1,20 +1,20 @@
-"""play.engine (Rust self-play) against PxrPlayer, the reference, on the same two walls: every array, the actions, the
-logs; seats played from outside; buffers too small, games fed in later and misuse."""
+"""play.engine (Rust self-play) against the Python feature code (tests/reference.py) on the same two walls: every array,
+the actions, the logs; the player (play.player, through play.seats) against the engine with the same policy: the same
+games; seats played from outside; buffers too small, games fed in later and misuse."""
 from __future__ import annotations
 
 import base64
 import gzip
 import hashlib
 import json
-from collections import Counter
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from reference import RefPlayer
 
 from pxr_mahjong.features.batch import InputSpec
 from pxr_mahjong.play.engine import Buffers, Engine, Room
-from pxr_mahjong.play.player import PxrPlayer
 
 BASE, ROOM = 2 * 10 ** 9, Room(64, 64, 600, 1200)
 DECISION = ("rows", "eff_after", "react", "react_hv", "react_eff", "glob_pre", "seat5", "own_static", "hand_rel",
@@ -43,16 +43,14 @@ def _choose(keys: list[tuple], x: dict) -> np.ndarray:
     return np.array(out)
 
 
-class _Recorder(PxrPlayer):
-    """PxrPlayer up to the model's input: the arrays kept, the choice of _choose."""
+class _Recorder(RefPlayer):
+    """The reference up to the model's input: the arrays kept, the choice of _choose."""
 
     def __init__(self) -> None:
         import torch
         self.m = SimpleNamespace(spec=InputSpec(True), rd=SimpleNamespace(dp=1, H=1, dh=1, dl=1))
-        self.name, self.pending, self.counters = "pxr", {}, Counter()
-        self.sample, self.device, self.amp, self.fast = False, "cpu", "fp32", False
-        self.views, self.kc, self.tick, self.pool, self.npool, self.free = {}, {}, 0, {}, {}, []
-        self.torch, self.seen = torch, {}
+        self.name, self.device, self.torch, self.seen = "pxr", "cpu", torch, {}
+        self.reset()
 
     def describe(self) -> dict:
         return {"name": self.name}
@@ -124,9 +122,9 @@ def _play(games: list, room: Room = ROOM, on_batch=None, kinds: tuple = (Engine,
 
 
 @pytest.mark.parametrize("split_wall, outside", [(False, 0), (True, 0b1010)])
-def test_the_engine_plays_and_sees_what_the_player_does(tmp_path, split_wall: bool, outside: int) -> None:
-    """The same arrays for every decision, the same actions, logs and scores; seats played from outside (`outside`)
-    get the observations and legal actions that yamawake's observation lane gives them."""
+def test_the_engine_plays_and_sees_what_the_reference_does(tmp_path, split_wall: bool, outside: int) -> None:
+    """The same arrays for every decision as the Python feature code's, the same actions, logs and scores; seats played
+    from outside (`outside`) get the observations and legal actions that yamawake's observation lane gives them."""
     from pxr_mahjong.arena.stream_match import stream_match
     from yamawake.match import match_plan
     p, o, eo, n = _Recorder(), _Outside(), _Outside(), 2
@@ -169,6 +167,70 @@ def test_the_engine_plays_and_sees_what_the_player_does(tmp_path, split_wall: bo
     for g in range(n):
         log = gzip.open(tmp_path / f"arena-{BASE}-{g:06d}.json.gz", "rt").read().splitlines()
         assert done[g].log[1:] == log[1:] and list(done[g].scores) == r.scores[g].tolist()
+
+
+TINY = dict(d=32, heads=2, hand_layers=1, rounds=1, tau=0.01, wait_pts=True, dp_mode="tsumo_unseen",
+            reader=dict(d=32, dl=8, dp=32, heads=2, layers=1, cr=True, ffn_h=48))
+
+
+def tiny(path) -> str:
+    """A random policy's checkpoint at path, every weight moved off its initial value (many start at 0)."""
+    import torch
+
+    from pxr_mahjong.model.policy import Policy
+    torch.manual_seed(0)
+    m = Policy(**TINY).eval()
+    with torch.no_grad():
+        for v in m.parameters():
+            v.add_(0.03 * torch.randn_like(v))
+    torch.save({"config": m.config, "model": m.state_dict(), "step": 0}, path)
+    return str(path)
+
+
+def test_the_player_plays_the_engines_game(tmp_path) -> None:
+    """The player in yamawake's loop (two seats of a 2v2 on split walls; a bot on the others) plays a hanchan, the
+    engine replays it with the player's choices (the bot's through the engine's outside lines) on a runner of its own:
+    every decision of the player's is one of the engine's, with the engine's logits (both on the CPU in float32, the
+    same bits here; the choice is the player's, as two actions may tie up to rounding), and the logs and the scores
+    are the same."""
+    import torch
+    from yamawake.match import match_plan
+
+    from pxr_mahjong.arena.stream_match import stream_match
+    from pxr_mahjong.model.runner import load_runner
+    from pxr_mahjong.play.engine import batch_tensors
+    from pxr_mahjong.play.player import PxrPlayer
+
+    class Keep(PxrPlayer):
+        """Keeps each row's logits and choice by its key."""
+
+        def _choose(self, n):
+            x = self.buf.batch(n)
+            lg = self.run(self.run.stage(batch_tensors(self.buf, n), self.mirror))
+            chose.update({k: (lg[m], int(lg[m].argmax())) for m, k in enumerate(_keys(x, x["game"]))})
+            return lg.argmax(1).numpy()
+
+    ckpt, chose = tiny(tmp_path / "tiny.pt"), {}
+    p, o, eo = Keep("pxr", ckpt=ckpt, device="cpu"), _Outside(), _Outside()
+    r = stream_match([p, o, p, o], walls=1, wall_base=BASE, rotate=False, flight=1, group=1, record_logs=tmp_path,
+                     record_format="mjai")
+    assert p.seats.games == 0 and len(chose) > 500                     # (stream_match ends the player's games)
+    plan = match_plan([p, o, p, o], 1, BASE, rotate=False)
+    run, worst = load_runner(ckpt, 1, ROOM.rows, fallback=True, device="cpu"), 0.0
+    eng, buf = Engine(plan.games, flight=1, split_wall=True, outside=[0b1010]), Buffers(ROOM)
+    while (c := eng.collect(buf)) is not None:
+        if eng.asked()[0]:
+            eng.answer(eo.replies(eng.asked()[1]))
+        x = buf.batch(c)
+        if c.rows:
+            with torch.no_grad():
+                lg = run(batch_tensors(buf, c))
+            got = [chose.pop(k) for k in _keys(x, x["game"])]
+            worst = max(worst, max(float((a - b).abs().max()) for (a, _), b in zip(got, lg)))
+        eng.apply(np.array([k for _, k in got]) if c.rows else np.zeros(0))
+    (f,) = eng.finished()
+    log = gzip.open(tmp_path / f"arena-{BASE}-{0:06d}.json.gz", "rt").read().splitlines()
+    assert not chose and worst < 1e-4 and f.log[1:] == log[1:] and list(f.scores) == r.scores[0].tolist()
 
 
 def test_a_small_buffer_only_delays() -> None:
